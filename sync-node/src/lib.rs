@@ -88,11 +88,12 @@ pub enum Event {
     Nmea0183 { origin: u64, bus: u32, sentence: Vec<u8> },
     /// An NMEA 2000 message another node heard and this one did not.
     Nmea2000 { origin: u64, bus: u32, pgn: u32, source: u8, destination: u8, priority: u8, data: Vec<u8> },
-    /// An order for this node (see [`proto::command`]): it names this node,
-    /// or it names nobody. `direct`: it came straight through an instrument
-    /// bus, so from a device wired next to this node. An order that names
-    /// nobody may be told twice: first as it arrives by a network, then as
-    /// direct when the bus delivers it too.
+    /// An order from an input device (see [`proto::command`]). `direct`: it
+    /// is meant for this node, because it names it, or because it names
+    /// nobody and came straight through an instrument bus, so from a device
+    /// wired next to this node. An application acts on those only. An order
+    /// that names nobody may be told twice: first as it arrives by a
+    /// network (not direct), then as direct when the bus delivers it too.
     Command { origin: u64, code: u16, value: i32, direct: bool },
     /// Any other message (endpoint values), passed through as is.
     Raw { kind: u8, origin: u64, payload: Vec<u8> },
@@ -665,7 +666,8 @@ impl Node {
                 let told = self.commands_told.iter().position(|(known, _)| *known == id);
                 let again = matches!(told, Some(at) if direct && !self.commands_told[at].1 && command.target == 0);
                 if (told.is_none() || again) && (command.target == self.id || command.target == 0) {
-                    self.events.push_back(Event::Command { origin, code: command.code, value: command.value, direct });
+                    let meant = direct || command.target == self.id;
+                    self.events.push_back(Event::Command { origin, code: command.code, value: command.value, direct: meant });
                 }
                 match told {
                     Some(at) => self.commands_told[at].1 |= direct,

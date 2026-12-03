@@ -46,11 +46,11 @@ enum {
    * reports it back through sc_publish_nmea*() it is recognised. */
   SC_EVENT_NMEA0183 = 6, /* origin, origin_name, bus, data/len: the sentence, no line end */
   SC_EVENT_NMEA2000 = 7, /* origin, origin_name, bus, pgn, n2k_*, data/len: the message data */
-  /* An input device (keypad, switch) asks something of this node: the
-   * order names this node, or names nobody. Act on one that names nobody
-   * only if `direct` is set: then it came straight through an instrument
-   * bus, from a device wired next to this node. Such an order may be told
-   * twice, the second time with `direct` set. */
+  /* An input device (keypad, switch) asks something. Act on it only if
+   * `direct` is set: then it names this node, or it names nobody and came
+   * straight through an instrument bus, from a device wired next to this
+   * node. An order that names nobody may be told twice, the second time
+   * with `direct` set. */
   SC_EVENT_COMMAND = 8   /* origin, command_code, command_value, direct */
 };
 

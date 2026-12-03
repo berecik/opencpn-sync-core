@@ -465,7 +465,7 @@ fn an_order_reaches_the_node_it_names_and_the_nodes_next_to_the_device() {
     // Named: only that node hears of it.
     d.node.publish_raw(Kind::Command, &order(1, 9));
     cable.run(&mut [&mut a, &mut b, &mut c, &mut d], &clock, 1_000);
-    assert_eq!(a.commands.last(), Some(&(4, command::KEY, 9, false)));
+    assert_eq!(a.commands.last(), Some(&(4, command::KEY, 9, true)), "named: meant for it, however it came");
     assert_eq!(a.commands.len(), 2);
     assert!(b.commands.iter().chain(&c.commands).all(|c| c.2 == 7), "b and c are not named");
 }
