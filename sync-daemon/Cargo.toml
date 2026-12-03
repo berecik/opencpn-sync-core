@@ -1,0 +1,18 @@
+# A node without OpenCPN: runs on a boat computer (Raspberry Pi, OpenPlotter),
+# listens on the instrument buses itself and serves clients.
+[package]
+name = "sync-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "opencpn-syncd"
+path = "src/main.rs"
+
+[dependencies]
+sync-node = { path = "../sync-node" }
+sync-proto = { path = "../sync-proto" }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

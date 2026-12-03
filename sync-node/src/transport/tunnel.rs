@@ -51,11 +51,18 @@ pub struct TunnelConfig {
     /// Carry instrument data heard elsewhere as well; by default only the
     /// shared state (view, display, objects) and endpoint messages cross.
     pub carry_nmea: bool,
+    /// The number of the bus this tunnel runs through ([`Node::bus_id`]), if
+    /// the application can tell its buses apart. What this node heard on
+    /// that bus is then never sent through the tunnel: whoever is on the
+    /// other end heard it too.
+    ///
+    /// [`Node::bus_id`]: crate::Node::bus_id
+    pub bus: Option<u32>,
 }
 
 impl TunnelConfig {
     pub fn new(link: Link) -> Self {
-        TunnelConfig { link, rate: 0, call: false, carry_nmea: false }
+        TunnelConfig { link, rate: 0, call: false, carry_nmea: false, bus: None }
     }
 }
 
@@ -183,6 +190,10 @@ impl Inner {
         let kind = Kind::from_u8(header.kind);
         let nmea = matches!(kind, Some(Kind::Nmea0183 | Kind::Nmea2000 | Kind::SignalK));
         if nmea && !self.cfg.carry_nmea {
+            return false;
+        }
+        let heard_on = message.payload.first_chunk::<4>().map(|bus| u32::from_be_bytes(*bus));
+        if nmea && header.origin == self.own && self.cfg.bus.is_some() && heard_on == self.cfg.bus {
             return false;
         }
         if !self.talking {
