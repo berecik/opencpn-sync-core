@@ -1,0 +1,53 @@
+# Configuration of opencpn-syncd. Everything is optional; what is shown
+# commented out is the default.
+
+# Shown in the other nodes' lists. Default: the host name.
+#name = "boat-pi"
+
+# Where the shared waypoints and routes are remembered between runs.
+state = "/var/lib/opencpn-sync/state.txt"
+
+# TCP address where programs (Signal K, OpenCPN, a plotter) can fetch every
+# NMEA 0183 sentence this node knows: from its own inputs below and from the
+# other nodes. Nothing is ever transmitted onto the instrument buses.
+#nmea0183_out = "127.0.0.1:10111"
+
+# Send instrument data of other nodes through the bus links as well (they
+# are slow: by default only view, waypoints and routes cross them).
+#tunnel_nmea = false
+
+[network]
+#udp = true            # multicast on the local networks
+#interfaces = []       # which ones; empty: all
+#zenoh = true          # across networks and VPNs
+#namespace = "default" # nodes of another namespace are strangers
+#connect = []          # nodes discovery cannot reach: ["tcp/192.0.2.10:7447"]
+#listen_port = 7447    # fixed port, for a node others name in `connect`
+#forward = true        # pass messages on between a bus and the networks
+
+# The gateway for browsers and phones. Off unless a port is given.
+[gateway]
+#port = 27690
+#control_token = ""    # needed to steer; empty: nobody can
+#read_token = ""       # needed to watch; empty: anybody can
+#announce = true       # DNS-SD
+web = "/usr/share/opencpn-sync/web"
+#charts = ["/home/pi/charts/coast.mbtiles"]
+
+# An NMEA 2000 bus (SocketCAN). `tunnel` is the link to other nodes on the
+# same bus: "off", "answer" (transmit only while another node is heard) or
+# "call" (also call into the silence; one node per bus has to).
+# With "off" nothing is ever transmitted on the bus.
+#[[nmea2000]]
+#device = "can0"
+#share = true
+#tunnel = "answer"
+
+# An NMEA 0183 input: a serial port, "tcp://host:port" (connect to a server,
+# for example Signal K's NMEA 0183 output on port 10110) or
+# "udp://0.0.0.0:port" (listen).
+#[[nmea0183]]
+#device = "/dev/ttyUSB0"
+#baud = 4800
+#share = true
+#tunnel = "answer"

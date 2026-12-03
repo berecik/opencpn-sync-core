@@ -138,6 +138,7 @@ fn two_nodes_with_only_a_bus_between_them_stay_in_step() {
     assert!(a.talking() && b.talking());
     assert_eq!(a.path_to("b"), vec!["n2k"]);
     assert_eq!(b.path_to("a"), vec!["n2k"]);
+    assert!(a.node.nodes()[0].same_bus, "heard straight through a bus: on that bus");
     assert_eq!(b.views.last(), Some(&VIEW));
     assert_eq!(a.db, b.db);
     assert_eq!(a.db.len(), 2);
@@ -306,6 +307,8 @@ fn a_node_with_only_a_bus_reaches_the_network_through_its_neighbours() {
     let clock = ManualClock::default();
     let (mut cable, [mut a, mut b, mut c, mut d]) = bridged(&clock, false);
     assert_eq!(d.path_to("a"), vec!["n2k (relayed 1)"]);
+    let same: Vec<(String, bool)> = d.node.nodes().into_iter().map(|n| (n.name, n.same_bus)).collect();
+    assert_eq!(same, vec![("a".to_string(), false), ("b".to_string(), true), ("c".to_string(), true)]);
     assert_eq!(a.path_to("d"), vec!["udp (relayed 1)"]);
     assert_eq!(b.path_to("c"), vec!["n2k", "udp"]);
 
@@ -410,4 +413,26 @@ fn what_a_node_passed_on_and_hears_back_is_not_a_path() {
     assert_eq!(b.path_to("a"), vec!["n2k"]);
     assert_eq!(b.path_to("x"), vec!["n2k (relayed 1)"]);
     assert_eq!(x.path_to("b"), vec!["udp (relayed 1)"]);
+}
+
+#[test]
+fn what_was_heard_on_a_bus_is_not_tunnelled_through_that_same_bus() {
+    let clock = ManualClock::default();
+    let mut cable = Cable::default();
+    let on = |app: App, call| {
+        let bus = Some(app.node.bus_id("can0"));
+        app.tunnel(TunnelConfig { call, carry_nmea: true, bus, ..TunnelConfig::new(N2K) })
+    };
+    let mut a = on(App::new("a", 1, &clock), true);
+    let mut b = on(App::new("b", 2, &clock), false);
+    cable.run(&mut [&mut a, &mut b], &clock, 20_000);
+
+    // Heard by a on the bus the tunnel runs through: b is on that bus too.
+    assert!(a.node.publish_nmea0183("can0", RMC.as_bytes()));
+    cable.run(&mut [&mut a, &mut b], &clock, 3_000);
+    assert!(b.sentences.is_empty());
+    // Heard by a somewhere else: that is news for b.
+    assert!(a.node.publish_nmea0183("ttyUSB0", "$IIMTW,18.5,C*1F".as_bytes()));
+    cable.run(&mut [&mut a, &mut b], &clock, 3_000);
+    assert_eq!(b.sentences, vec!["$IIMTW,18.5,C*1F"]);
 }

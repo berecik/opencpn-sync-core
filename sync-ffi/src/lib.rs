@@ -371,7 +371,7 @@ pub unsafe extern "C" fn sc_tunnel_open(node: *mut ScNode, kind: c_int, pgn: u32
         2 => Link::Nmea0183,
         _ => return -1,
     };
-    n.node.add_tunnel(TunnelConfig { link, rate, call: flags & 1 != 0, carry_nmea: flags & 2 != 0 }) as c_int
+    n.node.add_tunnel(TunnelConfig { link, rate, call: flags & 1 != 0, carry_nmea: flags & 2 != 0, bus: None }) as c_int
 }
 
 /// # Safety

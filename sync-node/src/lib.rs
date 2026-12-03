@@ -814,6 +814,7 @@ impl Node {
 
     pub fn nodes(&self) -> Vec<NodeInfo> {
         let now = self.clock.mono_ms();
+        let buses: Vec<&str> = self.transports.iter().filter(|t| t.class() == Class::Bus).map(|t| t.name()).collect();
         let mut list: Vec<NodeInfo> = self
             .peers
             .iter()
@@ -838,7 +839,10 @@ impl Node {
                     version: peer.version,
                     age_s: (now.saturating_sub(peer.seen) / 1000) as u32,
                     paths,
-                    same_bus: peer.same_bus.1 >= SAME_BUS_HITS && now.saturating_sub(peer.same_bus.0) <= SAME_BUS_MS,
+                    // Its reports match what this node hears, or it is
+                    // heard straight through a bus: either way one cable.
+                    same_bus: (peer.same_bus.1 >= SAME_BUS_HITS && now.saturating_sub(peer.same_bus.0) <= SAME_BUS_MS)
+                        || peer.paths.iter().any(|(name, (seen, hops))| *hops == 0 && now.saturating_sub(*seen) < PATH_MS && buses.contains(&name.as_str())),
                 }
             })
             .collect();
