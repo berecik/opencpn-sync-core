@@ -11,7 +11,7 @@
 //!
 //! WebSocket, server to client, one JSON object per message, `t` names it:
 //! `hello`, `view`, `display`, `nodes`, `object`, `nmea0183`, `nmea2000`,
-//! `charts`.
+//! `charts`, `signalk`.
 //! Client to server: `view`, `display`, `object` (the same fields), and
 //! `subscribe` with `kinds`, a list of the `t` values wanted.
 

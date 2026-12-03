@@ -8,7 +8,9 @@
 //!
 //! What other nodes hear is not transmitted onto the instrument buses. It
 //! reaches clients of the gateway and, as NMEA 0183, the TCP port named in
-//! `nmea0183_out`.
+//! `nmea0183_out`. With a Signal K server configured the node is a client
+//! of it: the server's deltas go to the other nodes, and theirs to the
+//! server if `write` is set.
 //!
 //!   opencpn-syncd [--config FILE] [--check] [--version]
 
@@ -16,6 +18,7 @@ mod can;
 mod config;
 mod lines;
 mod n2k;
+mod signalk;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +31,7 @@ use sync_node::transport::udp::{UdpConfig, UdpMulticast};
 use sync_node::transport::zenoh::{ZenohConfig, ZenohTransport};
 use sync_node::{Event, Node};
 use sync_proto as proto;
+use sync_proto::Kind;
 
 use config::{Config, Tunnel};
 use n2k::{AddressClaim, CanId, FastPackets};
@@ -249,6 +253,12 @@ fn run(config: Config) -> Result<(), String> {
         None => None,
     };
 
+    let mut signalk = (!config.signalk.server.is_empty()).then(|| signalk::SignalK::new(&config.signalk.server, &config.signalk.token));
+    // Signal K servers can be talkative; this is the same guard the NMEA
+    // bus has, counted here because deltas do not pass through it.
+    let delta_rate = f64::from(if config.nmea_rate == 0 { 300 } else { config.nmea_rate });
+    let (mut delta_allowance, mut delta_at, mut deltas_held) = (delta_rate, 0u64, 0u64);
+
     log(format!("opencpn-syncd {}: node {:016x} \"{name}\": {}", env!("CARGO_PKG_VERSION"), node.id(), node.describe()));
     if config.gateway.port != 0 {
         let gateway = GatewayConfig {
@@ -270,6 +280,7 @@ fn run(config: Config) -> Result<(), String> {
     let (mut nodes_logged, mut tunnels_logged, mut bus_logged) = (String::new(), String::new(), String::new());
     let (mut report_at, mut bus_at) = (0u64, 0u64);
     let mut lines = Vec::new();
+    let mut deltas = Vec::new();
     while !STOP.load(Ordering::Relaxed) {
         let now = start.elapsed().as_millis() as u64;
         for bus in &mut can_buses {
@@ -300,6 +311,27 @@ fn run(config: Config) -> Result<(), String> {
             }
         }
 
+        if let Some(server) = &mut signalk {
+            deltas.clear();
+            server.poll(now, &mut deltas);
+            if let Some(news) = server.news() {
+                log(news);
+            }
+            delta_allowance = (delta_allowance + delta_rate * now.saturating_sub(delta_at) as f64 / 1000.0).min(delta_rate);
+            delta_at = now;
+            for delta in &deltas {
+                if !config.signalk.share {
+                    break;
+                }
+                if delta_allowance < 1.0 {
+                    deltas_held += 1;
+                    continue;
+                }
+                delta_allowance -= 1.0;
+                node.publish_raw(Kind::SignalK, delta);
+            }
+        }
+
         node.poll();
         while let Some(event) = node.next_event() {
             match event {
@@ -310,6 +342,13 @@ fn run(config: Config) -> Result<(), String> {
                 Event::Nmea0183 { sentence, .. } => {
                     if let Some(outlet) = &mut outlet {
                         outlet.send(&sentence);
+                    }
+                }
+                Event::Raw { kind, origin, payload } if kind == Kind::SignalK as u8 && config.signalk.write => {
+                    let from = node.node_name(origin).map(str::to_string).unwrap_or_else(|| format!("{origin:016x}"));
+                    let delta = serde_json::from_slice(&payload).ok().and_then(|wrapped| signalk::incoming(&wrapped, &from, config.signalk.adopt));
+                    if let (Some(server), Some(delta)) = (&mut signalk, delta) {
+                        server.send(&delta, now);
                     }
                 }
                 _ => {}
@@ -339,7 +378,8 @@ fn run(config: Config) -> Result<(), String> {
             bus_at = now + 60_000;
             let s = node.bus_stats();
             let text = format!("nmea: heard {} (sent {}, duplicates {}, over the limit {}), received {}", s.captured, s.published, s.duplicates.saturating_sub(s.received - s.delivered), s.limited, s.received);
-            if text != bus_logged && s.captured + s.received > 0 {
+            let text = if deltas_held == 0 { text } else { format!("{text}; signalk deltas over the limit {deltas_held}") };
+            if text != bus_logged && s.captured + s.received + deltas_held > 0 {
                 log(&text);
                 bus_logged = text;
             }

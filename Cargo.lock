@@ -2034,10 +2034,13 @@ dependencies = [
 
 [[package]]
 name = "sync-daemon"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
+ "base64 0.22.1",
  "libc",
  "serde",
+ "serde_json",
+ "sha1",
  "sync-node",
  "sync-proto",
  "toml",
@@ -2045,7 +2048,7 @@ dependencies = [
 
 [[package]]
 name = "sync-ffi"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "sync-node",
  "sync-proto",
@@ -2053,7 +2056,7 @@ dependencies = [
 
 [[package]]
 name = "sync-node"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "base64 0.22.1",
  "if-addrs",
@@ -2068,7 +2071,7 @@ dependencies = [
 
 [[package]]
 name = "sync-proto"
-version = "0.7.0"
+version = "0.7.1"
 
 [[package]]
 name = "thiserror"

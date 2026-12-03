@@ -47,6 +47,7 @@ one `object` per waypoint and route). Afterwards whatever changes.
 | `nmea0183` | `s`: the sentence; `from`: node that heard it, null for this node's own instruments |
 | `nmea2000` | `pgn`, `src`, `dst`, `prio`, `data` (hex), `from` as above |
 | `charts` | `charts`: the list changed |
+| `signalk` | `delta`: a Signal K delta as a server sent it; `self`: the vessel that server calls its own; `from` as above (null: the server this node is connected to) |
 
 Every NMEA event comes once, whichever node heard it.
 

@@ -359,6 +359,10 @@ impl Node {
     /// Sends a message of any other kind unchanged (endpoint values).
     pub fn publish_raw(&mut self, kind: Kind, payload: &[u8]) {
         self.send(kind, payload.to_vec());
+        #[cfg(feature = "gateway")]
+        if kind == Kind::SignalK {
+            self.tell_clients("signalk", |_| tell::signalk(None, payload));
+        }
     }
 
     fn send_beacon(&mut self) {
@@ -644,7 +648,13 @@ impl Node {
                     });
                 }
             }
-            _ => self.events.push_back(Event::Raw { kind: message.header.kind, origin, payload }),
+            other => {
+                #[cfg(feature = "gateway")]
+                if other == Some(Kind::SignalK) {
+                    self.tell_clients("signalk", |node| tell::signalk(Some(node.origin_label(origin)), &payload));
+                }
+                self.events.push_back(Event::Raw { kind: message.header.kind, origin, payload })
+            }
         }
     }
 
@@ -909,6 +919,13 @@ mod tell {
     pub fn nmea2000(from: Option<String>, m: &proto::Nmea2000) -> Value {
         let data: String = m.data.iter().map(|byte| format!("{byte:02x}")).collect();
         json!({ "t": "nmea2000", "from": from, "pgn": m.pgn, "src": m.source, "dst": m.destination, "prio": m.priority, "data": data })
+    }
+
+    /// A Signal K delta as its server sent it, wrapped by the node that is
+    /// connected to that server: `{"self": ..., "delta": {...}}`.
+    pub fn signalk(from: Option<String>, payload: &[u8]) -> Value {
+        let body = serde_json::from_slice::<Value>(payload).unwrap_or(Value::Null);
+        json!({ "t": "signalk", "from": from, "self": body["self"], "delta": body["delta"] })
     }
 
     pub fn object(guid: &str, entry: Option<&state::Entry>) -> Value {
