@@ -158,6 +158,8 @@ pub struct Node {
     peers: HashMap<u64, Peer>,
     events: VecDeque<Event>,
     last_view: Option<proto::View>,
+    /// When to tell a newcomer the view, unless somebody else does first.
+    tell_view_at: Option<u64>,
     #[cfg_attr(not(feature = "gateway"), allow(dead_code))]
     last_display: Option<proto::Display>,
     /// A node appeared: tell it where we look and what we hold.
@@ -194,6 +196,7 @@ impl Node {
             peers: HashMap::new(),
             events: VecDeque::new(),
             last_view: None,
+            tell_view_at: None,
             last_display: None,
             greet: false,
             beacon_at: 0,
@@ -268,6 +271,7 @@ impl Node {
     }
 
     pub fn publish_view(&mut self, view: proto::View) {
+        self.tell_view_at = None;
         self.last_view = Some(view);
         self.send_view(view);
         #[cfg(feature = "gateway")]
@@ -591,6 +595,7 @@ impl Node {
                     if view.ppm > 0.0 && view.lat.abs() <= 90.0 {
                         // What we would tell a newcomer is where everybody looks now.
                         self.last_view = Some(view);
+                        self.tell_view_at = None; // somebody just did
                         self.events.push_back(Event::View(view));
                         #[cfg(feature = "gateway")]
                         self.tell_clients("view", |_| tell::view(&view));
@@ -749,11 +754,22 @@ impl Node {
         if self.greet {
             self.greet = false;
             self.send_beacon();
-            if let Some(view) = self.last_view {
-                self.send_view(view);
+            // Everybody knows the view and one telling is enough: each node
+            // waits its own while, and stays quiet if the view was told or
+            // changed meanwhile. Otherwise a node that has not yet heard of
+            // a change just made would tell the newcomer, and everybody
+            // else, the old view.
+            if self.last_view.is_some() && self.tell_view_at.is_none() {
+                self.tell_view_at = Some(now + 200 + self.id % 600);
             }
             self.send_digest();
             self.digest_at = now;
+        }
+        if self.tell_view_at.is_some_and(|at| now >= at) {
+            self.tell_view_at = None;
+            if let Some(view) = self.last_view {
+                self.send_view(view);
+            }
         }
         if now.saturating_sub(self.digest_at) >= DIGEST_MS {
             self.digest_at = now;

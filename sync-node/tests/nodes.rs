@@ -152,6 +152,42 @@ fn a_newcomer_learns_the_current_view() {
 }
 
 #[test]
+fn a_newcomer_is_told_the_view_once_and_never_an_old_one() {
+    let clock = ManualClock::default();
+    let lan = ip("lan");
+    let mut a = App::new("a", 1, &clock).join(&lan);
+    let mut b = App::new("b", 2, &clock).join(&lan);
+    let mut c = App::new("c", 3, &clock).join(&lan);
+    a.node.publish_view(VIEW);
+    run(&mut [&mut a, &mut b, &mut c], &clock, 2_000);
+    for app in [&mut a, &mut b, &mut c] {
+        app.views.clear();
+    }
+
+    // Three nodes know the view; the newcomer hears it from one of them.
+    let mut d = App::new("d", 4, &clock).join(&lan);
+    run(&mut [&mut a, &mut b, &mut c, &mut d], &clock, 3_000);
+    assert_eq!(d.views, vec![VIEW]);
+
+    // The view changes just as another node joins: the nodes that have the
+    // old one ready for the newcomer must not bring it back.
+    let moved = View { lat: -33.0, ..VIEW };
+    for app in [&mut a, &mut b, &mut c, &mut d] {
+        app.views.clear();
+    }
+    let mut e = App::new("e", 5, &clock).join(&lan);
+    for app in [&mut a, &mut b, &mut c, &mut d, &mut e] {
+        app.pump(); // everybody notices the newcomer
+    }
+    b.node.publish_view(moved);
+    run(&mut [&mut a, &mut b, &mut c, &mut d, &mut e], &clock, 3_000);
+    for app in [&a, &c, &d, &e] {
+        assert_eq!(app.views.last(), Some(&moved), "{:?}", app.views);
+    }
+    assert!(!b.views.contains(&VIEW), "the node that moved it is not pulled back");
+}
+
+#[test]
 fn objects_are_created_changed_and_deleted_everywhere() {
     let clock = ManualClock::default();
     let lan = ip("lan");
