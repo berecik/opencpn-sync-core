@@ -748,6 +748,22 @@ impl Node {
         }
     }
 
+    /// True while a client of the gateway would get a message of this
+    /// kind: lets the application skip work nobody is waiting for.
+    #[cfg(feature = "gateway")]
+    pub fn gateway_wants(&self, kind: &str) -> bool {
+        self.gateway.as_ref().is_some_and(|gateway| gateway.wanted(kind))
+    }
+
+    /// A picture of the chart as the application shows it (a JPEG), for the
+    /// clients of this node's gateway. It goes nowhere else.
+    #[cfg(feature = "gateway")]
+    pub fn gateway_chart(&mut self, picture: gateway::ChartPicture, jpeg: Vec<u8>) {
+        if let Some(gateway) = &mut self.gateway {
+            gateway.set_chart(picture, jpeg);
+        }
+    }
+
     /// One line about the gateway for the log; empty without one.
     #[cfg(feature = "gateway")]
     pub fn gateway_status(&self) -> String {

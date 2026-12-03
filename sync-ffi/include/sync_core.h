@@ -153,6 +153,17 @@ int sc_gateway_open(sc_node* node, const sc_gateway* config);
 /* The MBTiles files to serve from now on (one path per line), replacing the
  * previous list; connected clients are told. */
 void sc_gateway_charts(sc_node* node, const char* tiles);
+/* 1 while a client of the gateway would get messages of this kind ("chart",
+ * "nmea0183", ...): lets the application skip work nobody waits for. */
+int sc_gateway_wants(sc_node* node, const char* kind);
+/* A picture of the chart as the application shows it now, as a JPEG, for
+ * the clients of this gateway (it does not travel between nodes). lat, lon:
+ * its centre; ppm, width, height: scale (pixels per metre at the equator)
+ * and extent in the application's pixels, whatever the size of the JPEG;
+ * rotation in radians; density: how many of those pixels make one point of
+ * the application's screen (2 on a high-density display). */
+void sc_gateway_chart(sc_node* node, double lat, double lon, double ppm, float rotation,
+                      uint32_t width, uint32_t height, float density, const uint8_t* jpeg, size_t len);
 /* One line about the gateway, "" without one. Valid until the next call on
  * this node. */
 const char* sc_gateway_status(sc_node* node);

@@ -450,3 +450,37 @@ fn the_files_of_a_web_client_are_served_and_nothing_else() {
     assert_eq!(rig.get("/api/nodes").0, 200);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_picture_of_the_chart_is_announced_and_served() {
+    use sync_node::gateway::ChartPicture;
+    let mut rig = Rig::new(GatewayConfig::default());
+    assert_eq!(rig.get("/chart.jpg").0, 404);
+    assert!(!rig.a.gateway_wants("chart"), "nobody is connected");
+
+    let mut socket = rig.socket("/ws");
+    rig.messages(&mut socket);
+    assert!(rig.a.gateway_wants("chart"));
+    let picture = ChartPicture { lat: 54.5, lon: 18.6, ppm: 0.004, width: 1200, height: 800, rotation: 0.0, density: 2.0 };
+    rig.a.gateway_chart(picture, b"\xff\xd8first".to_vec());
+    let told = rig.messages(&mut socket);
+    assert_eq!(of_kind(&told, "chart"), vec![&json!({ "t": "chart", "seq": 1, "lat": 54.5, "lon": 18.6, "ppm": 0.004, "width": 1200, "height": 800, "rot": 0.0, "density": 2.0 })]);
+    let (status, head, body) = rig.get("/chart.jpg?seq=1");
+    assert_eq!((status, &body[..]), (200, &b"\xff\xd8first"[..]));
+    assert!(head.contains("image/jpeg") && head.contains("no-store"));
+
+    rig.a.gateway_chart(ChartPicture { lat: 10.0, ..picture }, b"\xff\xd8second".to_vec());
+    assert_eq!(of_kind(&rig.messages(&mut socket), "chart")[0]["seq"], 2);
+    assert_eq!(rig.get("/chart.jpg").2, b"\xff\xd8second");
+    // A client that connects later learns of the picture there is.
+    let mut late = rig.socket("/ws");
+    let first = rig.messages(&mut late);
+    assert_eq!((&of_kind(&first, "chart")[0]["seq"], &of_kind(&first, "chart")[0]["lat"]), (&json!(2), &json!(10.0)));
+    // It is this node's picture: the other node has none, and its clients hear nothing.
+    assert!(!rig.b.gateway_wants("chart"));
+
+    socket.send(json!({ "t": "subscribe", "kinds": ["view"] }));
+    late.send(json!({ "t": "subscribe", "kinds": ["view"] }));
+    rig.pump(4);
+    assert!(!rig.a.gateway_wants("chart"), "nobody wants pictures any more");
+}

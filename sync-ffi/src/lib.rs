@@ -449,6 +449,35 @@ pub unsafe extern "C" fn sc_gateway_charts(node: *mut ScNode, tiles: *const c_ch
 }
 
 /// # Safety
+/// `node` is NULL or came from `sc_open`; `kind` is NULL or a string.
+#[no_mangle]
+pub unsafe extern "C" fn sc_gateway_wants(node: *mut ScNode, kind: *const c_char) -> c_int {
+    let (Some(n), Some(kind)) = (node.as_ref(), text(kind)) else { return 0 };
+    n.node.gateway_wants(&kind) as c_int
+}
+
+/// # Safety
+/// `node` is NULL or came from `sc_open`; `jpeg` points to `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sc_gateway_chart(
+    node: *mut ScNode,
+    lat: f64,
+    lon: f64,
+    ppm: f64,
+    rotation: f32,
+    width: u32,
+    height: u32,
+    density: f32,
+    jpeg: *const u8,
+    len: usize,
+) {
+    if let Some(n) = node.as_mut() {
+        let picture = sync_node::gateway::ChartPicture { lat, lon, ppm, width, height, rotation, density: if density > 0.0 { density } else { 1.0 } };
+        n.node.gateway_chart(picture, bytes(jpeg, len).to_vec());
+    }
+}
+
+/// # Safety
 /// `node` is NULL or came from `sc_open`.
 #[no_mangle]
 pub unsafe extern "C" fn sc_gateway_status(node: *mut ScNode) -> *const c_char {
