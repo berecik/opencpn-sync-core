@@ -63,6 +63,30 @@ pub struct Gateway {
     pub charts: Vec<PathBuf>,
 }
 
+/// A Signal K server this node is a client of.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SignalK {
+    /// "host:port" of the server; empty: none.
+    pub server: String,
+    /// Access token, if the server asks for one.
+    pub token: String,
+    /// Tell the other nodes what this server reports.
+    pub share: bool,
+    /// Feed what the servers of other nodes report into this one.
+    pub write: bool,
+    /// Take the own-vessel data of another node's server as data of this
+    /// vessel (the nodes are on one boat). Off: it stays under that
+    /// server's vessel.
+    pub adopt: bool,
+}
+
+impl Default for SignalK {
+    fn default() -> Self {
+        SignalK { server: String::new(), token: String::new(), share: true, write: false, adopt: true }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Nmea2000 {
@@ -111,6 +135,7 @@ pub struct Config {
     /// "address:port" where every NMEA 0183 sentence the node knows (its
     /// own and the other nodes') can be fetched over TCP.
     pub nmea0183_out: Option<String>,
+    pub signalk: SignalK,
 }
 
 impl Config {
@@ -177,6 +202,7 @@ mod tests {
         let config = Config::parse(&all).unwrap();
         assert_eq!((config.gateway.port, config.nmea2000.len(), config.nmea0183.len()), (27690, 1, 1));
         assert_eq!(config.nmea0183_out.as_deref(), Some("127.0.0.1:10111"));
+        assert_eq!((config.signalk.server.as_str(), config.signalk.share, config.signalk.write, config.signalk.adopt), ("127.0.0.1:3000", true, false, true));
     }
 
     #[test]

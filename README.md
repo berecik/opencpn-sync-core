@@ -39,6 +39,12 @@ onto an instrument bus; programs fetch it from the gateway or, as NMEA 0183,
 from the TCP port `nmea0183_out`. To transmit at all on NMEA 2000 (only for
 the link to other nodes) it claims an address like any device.
 
+With a Signal K server configured (`[signalk]`) the daemon is a client of
+it: the server's deltas go to the other nodes and to gateway clients; with
+`write = true` the deltas of other nodes' servers are fed into this one,
+marked with the source `opencpn-sync.<node>`. `tools/signalk-lab.sh` shows it
+with two servers in Docker.
+
 `tools/bus-lab.sh` runs two daemons on a virtual CAN bus with a serial
 instrument (Linux, no root: `unshare -Urn tools/bus-lab.sh`). The daemon has
 not been run on a real CAN bus or serial port yet. Packages are built in
