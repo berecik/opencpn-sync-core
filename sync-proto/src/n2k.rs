@@ -1,6 +1,6 @@
 //! NMEA 2000 on the wire: CAN identifiers, fast packets, and claiming an
-//! address. No I/O here; `can.rs` moves the frames.
-use std::collections::HashMap;
+//! address. No I/O and no heap: the same code runs in the daemon and on a
+//! microcontroller.
 
 /// ISO request: asks a device for a PGN.
 pub const PGN_ISO_REQUEST: u32 = 59904;
@@ -53,83 +53,121 @@ pub fn is_fast_packet(pgn: u32) -> bool {
     pgn == 126720 || (130816..=131071).contains(&pgn) || LIST.binary_search(&pgn).is_ok()
 }
 
+/// Longest fast-packet message.
+pub const FAST_PACKET_MAX: usize = 223;
+
+#[derive(Clone, Copy)]
 struct Partial {
+    used: bool,
+    source: u8,
+    pgn: u32,
     sequence: u8,
     total: usize,
-    data: Vec<u8>,
+    len: usize,
     next: u8,
     at: u64,
+    data: [u8; FAST_PACKET_MAX],
 }
 
-/// Puts fast packets back together, for any number of senders at once.
-#[derive(Default)]
-pub struct FastPackets {
-    partial: HashMap<(u8, u32), Partial>,
+const EMPTY: Partial = Partial { used: false, source: 0, pgn: 0, sequence: 0, total: 0, len: 0, next: 0, at: 0, data: [0; FAST_PACKET_MAX] };
+
+/// Puts fast packets back together, for up to `SLOTS` messages in flight at
+/// once (one per sender and PGN). When all are taken the stalest gives way.
+pub struct FastPackets<const SLOTS: usize> {
+    partial: [Partial; SLOTS],
 }
 
-impl FastPackets {
+impl<const SLOTS: usize> Default for FastPackets<SLOTS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const SLOTS: usize> FastPackets<SLOTS> {
     /// A message in flight is given up after this long without a frame.
     const TIMEOUT_MS: u64 = 750;
 
+    pub const fn new() -> Self {
+        FastPackets { partial: [EMPTY; SLOTS] }
+    }
+
+    fn slot(&mut self, source: u8, pgn: u32) -> Option<usize> {
+        self.partial.iter().position(|p| p.used && p.source == source && p.pgn == pgn)
+    }
+
     /// Takes one frame of a fast-packet PGN; returns the message when this
     /// frame completes it.
-    pub fn push(&mut self, id: &CanId, frame: &[u8], now_ms: u64) -> Option<Vec<u8>> {
+    pub fn push(&mut self, id: &CanId, frame: &[u8], now_ms: u64) -> Option<&[u8]> {
         let (&head, rest) = frame.split_first()?;
         let (sequence, index) = (head >> 5, head & 0x1f);
-        let key = (id.source, id.pgn);
+        let known = self.slot(id.source, id.pgn);
         if index == 0 {
             let (&total, data) = rest.split_first()?;
             let total = usize::from(total);
-            if total > 223 {
+            if total > FAST_PACKET_MAX {
                 return None;
             }
-            let mut data = data.to_vec();
-            data.truncate(total);
-            if data.len() == total {
-                self.partial.remove(&key);
-                return Some(data);
-            }
-            self.partial.insert(key, Partial { sequence, total, data, next: 1, at: now_ms });
-            return None;
+            // The sender's previous message, a free slot, or the stalest.
+            let at = known.or_else(|| self.partial.iter().position(|p| !p.used)).or_else(|| {
+                self.partial.iter().enumerate().min_by_key(|(_, p)| p.at).map(|(i, _)| i)
+            })?;
+            let part = &mut self.partial[at];
+            let len = data.len().min(total);
+            *part = Partial { used: len < total, source: id.source, pgn: id.pgn, sequence, total, len, next: 1, at: now_ms, data: part.data };
+            part.data[..len].copy_from_slice(&data[..len]);
+            return (len == total).then(|| &self.partial[at].data[..total]);
         }
-        let part = self.partial.get_mut(&key)?;
+        let part = &mut self.partial[known?];
         if part.sequence != sequence || part.next != index || now_ms.saturating_sub(part.at) > Self::TIMEOUT_MS {
-            self.partial.remove(&key); // a frame was lost; wait for the next message
+            part.used = false; // a frame was lost; wait for the next message
             return None;
         }
-        part.data.extend_from_slice(rest);
+        let take = rest.len().min(part.total - part.len);
+        part.data[part.len..part.len + take].copy_from_slice(&rest[..take]);
+        part.len += take;
         part.next += 1;
         part.at = now_ms;
-        if part.data.len() < part.total {
+        if part.len < part.total {
             return None;
         }
-        let mut part = self.partial.remove(&key)?;
-        part.data.truncate(part.total);
-        Some(part.data)
+        part.used = false;
+        let total = part.total;
+        Some(&part.data[..total])
     }
 
     pub fn expire(&mut self, now_ms: u64) {
-        self.partial.retain(|_, part| now_ms.saturating_sub(part.at) <= Self::TIMEOUT_MS);
+        for part in &mut self.partial {
+            if now_ms.saturating_sub(part.at) > Self::TIMEOUT_MS {
+                part.used = false;
+            }
+        }
     }
 }
 
-/// The frames of one fast packet. `sequence` tells consecutive messages of
-/// one PGN apart (0..=7, counted by the sender).
-pub fn split_fast_packet(sequence: u8, data: &[u8]) -> Vec<[u8; 8]> {
-    let mut frames = Vec::with_capacity(1 + data.len() / 7);
-    let mut first = [0xffu8; 8];
-    first[0] = sequence << 5;
-    first[1] = data.len() as u8;
-    let head = data.len().min(6);
-    first[2..2 + head].copy_from_slice(&data[..head]);
-    frames.push(first);
-    for (index, chunk) in data[head..].chunks(7).enumerate() {
-        let mut frame = [0xffu8; 8];
-        frame[0] = sequence << 5 | (index as u8 + 1);
-        frame[1..1 + chunk.len()].copy_from_slice(chunk);
-        frames.push(frame);
+/// How many frames a fast packet of `len` bytes takes.
+pub fn fast_packet_frames(len: usize) -> usize {
+    if len <= 6 { 1 } else { 1 + (len - 6).div_ceil(7) }
+}
+
+/// Frame number `index` of a fast packet; `None` past its end. `sequence`
+/// tells consecutive messages of one PGN apart (0..=7, counted by the
+/// sender).
+pub fn fast_packet_frame(sequence: u8, data: &[u8], index: usize) -> Option<[u8; 8]> {
+    if index >= fast_packet_frames(data.len()) || data.len() > FAST_PACKET_MAX {
+        return None;
     }
-    frames
+    let mut frame = [0xffu8; 8];
+    frame[0] = sequence << 5 | index as u8;
+    if index == 0 {
+        frame[1] = data.len() as u8;
+        let head = data.len().min(6);
+        frame[2..2 + head].copy_from_slice(&data[..head]);
+    } else {
+        let chunk = &data[6 + (index - 1) * 7..];
+        let chunk = &chunk[..chunk.len().min(7)];
+        frame[1..1 + chunk.len()].copy_from_slice(chunk);
+    }
+    Some(frame)
 }
 
 /// What to send in answer to something heard: (PGN, destination, data).
@@ -208,6 +246,12 @@ impl AddressClaim {
 #[cfg(test)]
 mod tests {
     use super::*;
+    extern crate std;
+    use std::vec::Vec;
+
+    fn split(sequence: u8, data: &[u8]) -> Vec<[u8; 8]> {
+        (0..).map_while(|index| fast_packet_frame(sequence, data, index)).collect()
+    }
 
     #[test]
     fn identifiers_round_trip_for_both_kinds_of_pgn() {
@@ -229,14 +273,15 @@ mod tests {
     fn fast_packets_of_every_length_survive_the_trip() {
         for len in [0usize, 1, 6, 7, 13, 14, 100, 223] {
             let data: Vec<u8> = (0..len).map(|i| i as u8).collect();
-            let frames = split_fast_packet(3, &data);
+            let frames = split(3, &data);
             assert_eq!(frames.len(), if len <= 6 { 1 } else { 1 + (len - 6).div_ceil(7) });
+            assert_eq!(fast_packet_frame(3, &data, frames.len()), None);
             let id = CanId { priority: 6, pgn: 130816, source: 9, destination: 255 };
-            let mut assembler = FastPackets::default();
+            let mut assembler = FastPackets::<4>::new();
             let mut out = None;
             for frame in &frames {
                 assert!(out.is_none());
-                out = assembler.push(&id, frame, 10);
+                out = assembler.push(&id, frame, 10).map(<[u8]>::to_vec);
             }
             assert_eq!(out, Some(data), "{len}");
         }
@@ -245,20 +290,31 @@ mod tests {
     #[test]
     fn interleaved_senders_and_lost_frames() {
         let (a, b) = (CanId { priority: 6, pgn: 130816, source: 1, destination: 255 }, CanId { priority: 6, pgn: 130816, source: 2, destination: 255 });
-        let (one, two) = (split_fast_packet(0, &[1; 20]), split_fast_packet(0, &[2; 20]));
-        let mut assembler = FastPackets::default();
+        let (one, two) = (split(0, &[1; 20]), split(0, &[2; 20]));
+        let mut assembler = FastPackets::<4>::new();
         assert_eq!(assembler.push(&a, &one[0], 0), None);
         assert_eq!(assembler.push(&b, &two[0], 0), None);
         assert_eq!(assembler.push(&a, &one[1], 1), None);
         assert_eq!(assembler.push(&b, &two[1], 1), None);
-        assert_eq!(assembler.push(&b, &two[2], 2), Some(vec![2; 20]));
-        assert_eq!(assembler.push(&a, &one[2], 2), Some(vec![1; 20]));
+        assert_eq!(assembler.push(&b, &two[2], 2), Some(&[2; 20][..]));
+        assert_eq!(assembler.push(&a, &one[2], 2), Some(&[1; 20][..]));
         // A frame missing: nothing comes out, and the next message is whole.
         assert_eq!(assembler.push(&a, &one[0], 10), None);
         assert_eq!(assembler.push(&a, &one[2], 11), None);
-        let next = split_fast_packet(1, &[3; 10]);
+        let next = split(1, &[3; 10]);
         assert_eq!(assembler.push(&a, &next[0], 12), None);
-        assert_eq!(assembler.push(&a, &next[1], 13), Some(vec![3; 10]));
+        assert_eq!(assembler.push(&a, &next[1], 13), Some(&[3; 10][..]));
+        // More senders than slots: the stalest message gives way, the rest complete.
+        let mut small = FastPackets::<2>::new();
+        let from = |source| CanId { priority: 6, pgn: 130816, source, destination: 255 };
+        assert_eq!(small.push(&from(1), &one[0], 0), None);
+        assert_eq!(small.push(&from(2), &one[0], 5), None);
+        assert_eq!(small.push(&from(3), &one[0], 9), None);
+        assert_eq!(small.push(&from(1), &one[1], 10), None, "sender 1 lost its slot");
+        assert_eq!(small.push(&from(2), &one[1], 10), None);
+        assert_eq!(small.push(&from(2), &one[2], 11), Some(&[1; 20][..]));
+        assert_eq!(small.push(&from(3), &one[1], 11), None);
+        assert_eq!(small.push(&from(3), &one[2], 12), Some(&[1; 20][..]));
         // Too slow: given up.
         assert_eq!(assembler.push(&a, &one[0], 100), None);
         assert_eq!(assembler.push(&a, &one[1], 2_000), None);

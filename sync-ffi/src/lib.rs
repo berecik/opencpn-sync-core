@@ -51,6 +51,9 @@ pub struct ScEvent {
     n2k_destination: u8,
     n2k_priority: u8,
     origin_name: *const c_char,
+    command_code: u16,
+    command_value: i32,
+    direct: u8,
 }
 
 pub struct ScNode {
@@ -236,6 +239,9 @@ pub unsafe extern "C" fn sc_next_event(node: *mut ScNode, event: *mut ScEvent) -
         n2k_destination: 0,
         n2k_priority: 0,
         origin_name: c"".as_ptr(),
+        command_code: 0,
+        command_value: 0,
+        direct: 0,
     };
     match next {
         Event::View(view) => {
@@ -258,6 +264,10 @@ pub unsafe extern "C" fn sc_next_event(node: *mut ScNode, event: *mut ScEvent) -
             out.obj_kind = kind;
             out.guid = keep(&mut n.guid, guid);
             n.data.clear();
+        }
+        Event::Command { origin, code, value, direct } => {
+            out.kind = 8;
+            (out.origin, out.command_code, out.command_value, out.direct) = (origin, code, value, direct as u8);
         }
         Event::Raw { kind, origin, payload } => {
             out.kind = 5;

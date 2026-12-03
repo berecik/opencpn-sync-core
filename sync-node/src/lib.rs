@@ -88,6 +88,13 @@ pub enum Event {
     Nmea0183 { origin: u64, bus: u32, sentence: Vec<u8> },
     /// An NMEA 2000 message another node heard and this one did not.
     Nmea2000 { origin: u64, bus: u32, pgn: u32, source: u8, destination: u8, priority: u8, data: Vec<u8> },
+    /// An order from an input device (see [`proto::command`]). `direct`: it
+    /// is meant for this node, because it names it, or because it names
+    /// nobody and came straight through an instrument bus, so from a device
+    /// wired next to this node. An application acts on those only. An order
+    /// that names nobody may be told twice: first as it arrives by a
+    /// network (not direct), then as direct when the bus delivers it too.
+    Command { origin: u64, code: u16, value: i32, direct: bool },
     /// Any other message (endpoint values), passed through as is.
     Raw { kind: u8, origin: u64, payload: Vec<u8> },
 }
@@ -143,12 +150,16 @@ pub struct Node {
     /// Zenoh hand a node its own transmissions back; taken for arrivals they
     /// would show a path to the origin that does not exist.
     forwarded: VecDeque<(u64, u32, u8)>,
+    /// Orders handed to the application lately, and whether as direct.
+    commands_told: VecDeque<((u64, u32), bool)>,
     store: Store,
     bus: Bus,
     pending: HashMap<String, Pending>,
     peers: HashMap<u64, Peer>,
     events: VecDeque<Event>,
     last_view: Option<proto::View>,
+    /// When to tell a newcomer the view, unless somebody else does first.
+    tell_view_at: Option<u64>,
     #[cfg_attr(not(feature = "gateway"), allow(dead_code))]
     last_display: Option<proto::Display>,
     /// A node appeared: tell it where we look and what we hold.
@@ -178,12 +189,14 @@ impl Node {
             nodes_told_at: 0,
             dedup: Box::new(Dedup::new()),
             forwarded: VecDeque::new(),
+            commands_told: VecDeque::new(),
             store,
             bus: Bus::new(nmea_rate),
             pending: HashMap::new(),
             peers: HashMap::new(),
             events: VecDeque::new(),
             last_view: None,
+            tell_view_at: None,
             last_display: None,
             greet: false,
             beacon_at: 0,
@@ -258,6 +271,7 @@ impl Node {
     }
 
     pub fn publish_view(&mut self, view: proto::View) {
+        self.tell_view_at = None;
         self.last_view = Some(view);
         self.send_view(view);
         #[cfg(feature = "gateway")]
@@ -566,7 +580,7 @@ impl Node {
         path.0 = now;
     }
 
-    fn handle(&mut self, message: Message) {
+    fn handle(&mut self, message: Message, direct: bool) {
         let origin = message.header.origin;
         let payload = message.payload;
         match Kind::from_u8(message.header.kind) {
@@ -581,6 +595,7 @@ impl Node {
                     if view.ppm > 0.0 && view.lat.abs() <= 90.0 {
                         // What we would tell a newcomer is where everybody looks now.
                         self.last_view = Some(view);
+                        self.tell_view_at = None; // somebody just did
                         self.events.push_back(Event::View(view));
                         #[cfg(feature = "gateway")]
                         self.tell_clients("view", |_| tell::view(&view));
@@ -648,6 +663,27 @@ impl Node {
                     });
                 }
             }
+            Some(Kind::Command) => {
+                let Ok(command) = proto::Command::decode(&payload) else { return };
+                // A copy that came by a network may get here before the one
+                // from the bus; the order is then told again as direct, once.
+                let id = (origin, message.header.seq);
+                let told = self.commands_told.iter().position(|(known, _)| *known == id);
+                let again = matches!(told, Some(at) if direct && !self.commands_told[at].1 && command.target == 0);
+                if (told.is_none() || again) && (command.target == self.id || command.target == 0) {
+                    let meant = direct || command.target == self.id;
+                    self.events.push_back(Event::Command { origin, code: command.code, value: command.value, direct: meant });
+                }
+                match told {
+                    Some(at) => self.commands_told[at].1 |= direct,
+                    None => {
+                        if self.commands_told.len() == 32 {
+                            self.commands_told.pop_front();
+                        }
+                        self.commands_told.push_back((id, direct));
+                    }
+                }
+            }
             other => {
                 #[cfg(feature = "gateway")]
                 if other == Some(Kind::SignalK) {
@@ -673,8 +709,15 @@ impl Node {
                     continue;
                 }
                 self.touch(header.origin, &from_name, header.hops, now);
+                let direct = from_class == Class::Bus && header.hops == 0;
                 if !self.dedup.insert(header.origin, header.seq) {
-                    continue; // another path was faster
+                    // Another path was faster. For an order to nobody in
+                    // particular it still matters that it also came
+                    // straight from the device.
+                    if direct && header.kind == Kind::Command as u8 {
+                        self.handle(message, true);
+                    }
+                    continue;
                 }
                 if self.cfg.forward && header.hops < proto::MAX_HOPS {
                     let onward = Message { header: Header { hops: header.hops + 1, ..header }, payload: message.payload.clone() };
@@ -695,7 +738,7 @@ impl Node {
                         self.forwarded.push_back((header.origin, header.seq, header.hops + 1));
                     }
                 }
-                self.handle(message);
+                self.handle(message, direct);
             }
         }
 
@@ -711,11 +754,22 @@ impl Node {
         if self.greet {
             self.greet = false;
             self.send_beacon();
-            if let Some(view) = self.last_view {
-                self.send_view(view);
+            // Everybody knows the view and one telling is enough: each node
+            // waits its own while, and stays quiet if the view was told or
+            // changed meanwhile. Otherwise a node that has not yet heard of
+            // a change just made would tell the newcomer, and everybody
+            // else, the old view.
+            if self.last_view.is_some() && self.tell_view_at.is_none() {
+                self.tell_view_at = Some(now + 200 + self.id % 600);
             }
             self.send_digest();
             self.digest_at = now;
+        }
+        if self.tell_view_at.is_some_and(|at| now >= at) {
+            self.tell_view_at = None;
+            if let Some(view) = self.last_view {
+                self.send_view(view);
+            }
         }
         if now.saturating_sub(self.digest_at) >= DIGEST_MS {
             self.digest_at = now;

@@ -3,7 +3,7 @@
 //!               [--view LAT LON PPM] [--waypoint NAME LAT LON]
 //!               [--sentence TEXT]... [--n2k PGN SOURCE HEXDATA]... [--repeat]
 //!               [--gateway PORT] [--token TEXT] [--tiles FILE]... [--announce]
-//!               [--web DIR]
+//!               [--web DIR] [--command CODE VALUE NODE]...
 //!
 //! A node without an application behind it, for testing the transports on
 //! real networks: publishes a numbered value at --hz and reports the first
@@ -16,6 +16,9 @@
 //! --gateway opens the client gateway (web page on that port); --token is the
 //! control token, --tiles adds an MBTiles file, --announce turns DNS-SD on,
 //! --web names the directory with a web client's files.
+//! --command sends an order (see sync_proto::command) to the node of that
+//! name once it is heard, as an input device would; several are sent two
+//! seconds apart.
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -42,6 +45,8 @@ fn main() {
     let mut n2k: Vec<(u32, u8, Vec<u8>)> = Vec::new();
     let mut repeat = false;
     let mut gateway: Option<sync_node::gateway::GatewayConfig> = None;
+    let mut commands: Vec<(u16, i32, String)> = Vec::new();
+    let mut next_command = Instant::now();
     while let Some(arg) = args.next() {
         let mut value = || args.next().expect("value");
         match arg.as_str() {
@@ -70,6 +75,7 @@ fn main() {
                 n2k.push((pgn, source, data));
             }
             "--repeat" => repeat = true,
+            "--command" => commands.push((value().parse().unwrap(), value().parse().unwrap(), value())),
             "--gateway" => gateway.get_or_insert_with(Default::default).port = value().parse().unwrap(),
             "--token" => gateway.get_or_insert_with(Default::default).control_token = value(),
             "--tiles" => gateway.get_or_insert_with(Default::default).tiles.push(value().into()),
@@ -138,6 +144,18 @@ fn main() {
             for (pgn, source, data) in &n2k {
                 let news = node.publish_nmea2000("", *pgn, *source, 255, 2, data);
                 println!("{} [{name}] heard PGN {pgn} from {source}: {}", now(), if news { "sent" } else { "not news" });
+            }
+        }
+        // One after the other, two seconds apart, once the node is heard.
+        if let Some((code, value, to)) = commands.first().cloned() {
+            let target = node.nodes().iter().find(|n| n.name == to).map(|n| n.id);
+            if let (Some(target), true) = (target, Instant::now() >= next_command) {
+                let mut payload = [0u8; sync_proto::Command::LEN];
+                sync_proto::Command { target, code, value }.encode(&mut payload).unwrap();
+                node.publish_raw(Kind::Command, &payload);
+                println!("{} [{name}] sent command {code} {value} to {to}", now());
+                commands.remove(0);
+                next_command = Instant::now() + Duration::from_secs(2);
             }
         }
         while let Some(event) = node.next_event() {

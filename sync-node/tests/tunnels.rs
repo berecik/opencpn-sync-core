@@ -20,12 +20,14 @@ struct App {
     db: BTreeMap<String, Vec<u8>>,
     views: Vec<View>,
     sentences: Vec<String>,
+    /// Orders from input devices: (origin, code, value, direct).
+    commands: Vec<(u64, u16, i32, bool)>,
 }
 
 impl App {
     fn new(name: &str, id: u64, clock: &ManualClock) -> App {
         let cfg = Config { name: name.into(), id: Some(id), ..Config::default() };
-        App { node: Node::new(cfg, Box::new(clock.clone())), tunnel: None, db: BTreeMap::new(), views: Vec::new(), sentences: Vec::new() }
+        App { node: Node::new(cfg, Box::new(clock.clone())), tunnel: None, db: BTreeMap::new(), views: Vec::new(), sentences: Vec::new(), commands: Vec::new() }
     }
 
     fn join(mut self, hub: &MemHub) -> App {
@@ -52,6 +54,7 @@ impl App {
                     self.node.object_applied(&guid, None);
                 }
                 Event::Nmea0183 { sentence, .. } => self.sentences.push(String::from_utf8(sentence).unwrap()),
+                Event::Command { origin, code, value, direct } => self.commands.push((origin, code, value, direct)),
                 _ => {}
             }
         }
@@ -435,4 +438,34 @@ fn what_was_heard_on_a_bus_is_not_tunnelled_through_that_same_bus() {
     assert!(a.node.publish_nmea0183("ttyUSB0", "$IIMTW,18.5,C*1F".as_bytes()));
     cable.run(&mut [&mut a, &mut b], &clock, 3_000);
     assert_eq!(b.sentences, vec!["$IIMTW,18.5,C*1F"]);
+}
+
+#[test]
+fn an_order_reaches_the_node_it_names_and_the_nodes_next_to_the_device() {
+    use sync_proto::{command, Command, Kind};
+    let clock = ManualClock::default();
+    let (mut cable, [mut a, mut b, mut c, mut d]) = bridged(&clock, false);
+    let order = |target, value| {
+        let mut payload = [0u8; Command::LEN];
+        Command { target, code: command::KEY, value }.encode(&mut payload).unwrap();
+        payload
+    };
+    // d is on the bus only: what it says to nobody in particular is direct
+    // for its neighbours b and c, and not for a behind them.
+    d.node.publish_raw(Kind::Command, &order(0, 7));
+    cable.run(&mut [&mut a, &mut b, &mut c, &mut d], &clock, 1_000);
+    assert_eq!(a.commands, vec![(4, command::KEY, 7, false)]);
+    // Each neighbour is told it is direct exactly once, also the one that
+    // got a relayed copy over the network first.
+    for neighbour in [&b, &c] {
+        assert_eq!(neighbour.commands.iter().filter(|c| c.3).collect::<Vec<_>>(), vec![&(4, command::KEY, 7, true)]);
+    }
+    assert!(b.commands.len() + c.commands.len() <= 3);
+    assert!(d.commands.is_empty(), "not back to the sender");
+    // Named: only that node hears of it.
+    d.node.publish_raw(Kind::Command, &order(1, 9));
+    cable.run(&mut [&mut a, &mut b, &mut c, &mut d], &clock, 1_000);
+    assert_eq!(a.commands.last(), Some(&(4, command::KEY, 9, true)), "named: meant for it, however it came");
+    assert_eq!(a.commands.len(), 2);
+    assert!(b.commands.iter().chain(&c.commands).all(|c| c.2 == 7), "b and c are not named");
 }

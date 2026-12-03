@@ -45,7 +45,18 @@ enum {
    * not. Hand it to the application's NMEA input; when the application
    * reports it back through sc_publish_nmea*() it is recognised. */
   SC_EVENT_NMEA0183 = 6, /* origin, origin_name, bus, data/len: the sentence, no line end */
-  SC_EVENT_NMEA2000 = 7  /* origin, origin_name, bus, pgn, n2k_*, data/len: the message data */
+  SC_EVENT_NMEA2000 = 7, /* origin, origin_name, bus, pgn, n2k_*, data/len: the message data */
+  /* An input device (keypad, switch) asks something. Act on it only if
+   * `direct` is set: then it names this node, or it names nobody and came
+   * straight through an instrument bus, from a device wired next to this
+   * node. An order that names nobody may be told twice, the second time
+   * with `direct` set. */
+  SC_EVENT_COMMAND = 8   /* origin, command_code, command_value, direct */
+};
+
+enum {
+  SC_COMMAND_FOLLOW = 1, /* value: 0 stop following the shared view, 1 follow, 2 toggle */
+  SC_COMMAND_KEY = 2     /* value: number of the key pressed, from 1 */
 };
 
 typedef struct sc_event {
@@ -65,6 +76,9 @@ typedef struct sc_event {
   uint32_t pgn;
   uint8_t n2k_source, n2k_destination, n2k_priority;
   const char* origin_name; /* "" while unknown; valid until the next sc_next_event() */
+  uint16_t command_code;
+  int32_t command_value;
+  uint8_t direct;
 } sc_event;
 
 /* Never returns NULL for a valid config; transports that could not be opened
