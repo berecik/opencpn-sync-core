@@ -15,7 +15,9 @@ gateway = ["dep:serde_json", "dep:sha1", "dep:base64", "dep:rusqlite", "dep:mdns
 
 [dependencies]
 sync-proto = { path = "../sync-proto" }
-zenoh = { version = "1", optional = true }
+# Only what the nodes use: TCP links, found by multicast scouting. The other
+# transports (QUIC, TLS, WebSocket...) would triple the size of the library.
+zenoh = { version = "1", optional = true, default-features = false, features = ["transport_tcp", "transport_udp", "transport_multilink"] }
 socket2 = { version = "0.5", features = ["all"], optional = true }
 if-addrs = { version = "0.13", optional = true }
 serde_json = { version = "1", optional = true }
