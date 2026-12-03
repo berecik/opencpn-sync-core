@@ -13,6 +13,8 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+pub mod n2k;
+
 /// First bytes of every frame.
 pub const MAGIC: [u8; 2] = *b"OS";
 /// Wire format version; frames of another version are ignored.
@@ -783,7 +785,20 @@ impl Measurement {
     }
 }
 
-/// Endpoint subset: an order for the endpoint with the given id (0 = all).
+/// What the `code` of a [`Command`] can ask of a node. An input device (a
+/// keypad, a switch) sends these; a node acts on one that names it, or that
+/// names nobody and reached it straight through an instrument bus, that
+/// is, from a device wired next to it.
+pub mod command {
+    /// Follow the shared view: `value` 0 stop, 1 follow, 2 the other of the two.
+    pub const FOLLOW: u16 = 1;
+    /// A key was pressed: `value` is its number, from 1. What a key does is
+    /// set at the node.
+    pub const KEY: u16 = 2;
+}
+
+/// Endpoint subset: an order for the endpoint or node with the given id
+/// (0 = whoever is concerned; see [`command`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Command {
     pub target: u64,

@@ -66,6 +66,7 @@ impl App {
                     self.node.object_applied(&guid, None);
                 }
                 Event::Raw { kind, origin, payload } => self.raws.push((kind, origin, payload)),
+                Event::Command { .. } => {}
                 Event::Nmea0183 { sentence, .. } => {
                     if self.echo {
                         self.node.publish_nmea0183("", &sentence);

@@ -17,7 +17,6 @@
 mod can;
 mod config;
 mod lines;
-mod n2k;
 mod signalk;
 
 use std::collections::VecDeque;
@@ -34,7 +33,7 @@ use sync_proto as proto;
 use sync_proto::Kind;
 
 use config::{Config, Tunnel};
-use n2k::{AddressClaim, CanId, FastPackets};
+use proto::n2k::{self, AddressClaim, CanId, FastPackets};
 
 const DEFAULT_CONFIG: &str = "/etc/opencpn-sync/syncd.toml";
 const TICK: Duration = Duration::from_millis(20);
@@ -74,7 +73,7 @@ struct CanBus {
     retry_at: u64,
     claim: AddressClaim,
     claimed: bool,
-    packets: FastPackets,
+    packets: FastPackets<32>,
     out: VecDeque<(u32, Vec<u8>)>,
     sequence: u8,
 }
@@ -132,7 +131,7 @@ impl CanBus {
             }
             let data = if n2k::is_fast_packet(id.pgn) {
                 match self.packets.push(&id, &frame.1, now) {
-                    Some(data) => data,
+                    Some(data) => data.to_vec(),
                     None => continue,
                 }
             } else {
@@ -152,7 +151,7 @@ impl CanBus {
             while self.out.len() < CAN_BACKLOG {
                 let Some(unit) = node.tunnel_next(tunnel) else { break };
                 let id = CanId { priority: 6, pgn: proto::TUNNEL_PGN, source: address, destination: n2k::BROADCAST }.encode();
-                for frame in n2k::split_fast_packet(self.sequence, &unit) {
+                for frame in (0..).map_while(|index| n2k::fast_packet_frame(self.sequence, &unit, index)) {
                     self.out.push_back((id, frame.to_vec()));
                 }
                 self.sequence = (self.sequence + 1) & 7;
@@ -234,7 +233,7 @@ fn run(config: Config) -> Result<(), String> {
             retry_at: 0,
             claim: AddressClaim::new(node.id() ^ u64::from(node.bus_id(&bus.device))),
             claimed: false,
-            packets: FastPackets::default(),
+            packets: FastPackets::new(),
             out: VecDeque::new(),
             sequence: 0,
         })

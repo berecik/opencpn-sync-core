@@ -436,3 +436,43 @@ fn what_was_heard_on_a_bus_is_not_tunnelled_through_that_same_bus() {
     cable.run(&mut [&mut a, &mut b], &clock, 3_000);
     assert_eq!(b.sentences, vec!["$IIMTW,18.5,C*1F"]);
 }
+
+#[test]
+fn an_order_reaches_the_node_it_names_and_the_nodes_next_to_the_device() {
+    use sync_proto::{command, Command, Kind};
+    let clock = ManualClock::default();
+    let (mut cable, [mut a, mut b, mut c, mut d]) = bridged(&clock, false);
+    let orders = |apps: [&mut App; 4]| -> Vec<Vec<(u64, u16, i32, bool)>> {
+        apps.into_iter()
+            .map(|app| {
+                app.node.poll();
+                let mut got = Vec::new();
+                while let Some(event) = app.node.next_event() {
+                    if let Event::Command { origin, code, value, direct } = event {
+                        got.push((origin, code, value, direct));
+                    }
+                }
+                got
+            })
+            .collect()
+    };
+    let order = |target, value| {
+        let mut payload = [0u8; Command::LEN];
+        Command { target, code: command::KEY, value }.encode(&mut payload).unwrap();
+        payload
+    };
+    // d is on the bus only: what it says to nobody in particular is direct
+    // for its neighbours b and c, and not for a behind them.
+    d.node.publish_raw(Kind::Command, &order(0, 7));
+    cable.run(&mut [&mut a, &mut b, &mut c, &mut d], &clock, 1_000);
+    let got = orders([&mut a, &mut b, &mut c, &mut d]);
+    assert_eq!(got[0], vec![(4, command::KEY, 7, false)]);
+    assert_eq!(got[1], vec![(4, command::KEY, 7, true)]);
+    assert_eq!(got[2], vec![(4, command::KEY, 7, true)]);
+    assert!(got[3].is_empty(), "not back to the sender");
+    // Named: only that node hears of it.
+    d.node.publish_raw(Kind::Command, &order(1, 9));
+    cable.run(&mut [&mut a, &mut b, &mut c, &mut d], &clock, 1_000);
+    let got = orders([&mut a, &mut b, &mut c, &mut d]);
+    assert_eq!(got, vec![vec![(4, command::KEY, 9, false)], vec![], vec![], vec![]]);
+}

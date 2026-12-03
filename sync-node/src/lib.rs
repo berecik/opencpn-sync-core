@@ -88,6 +88,10 @@ pub enum Event {
     Nmea0183 { origin: u64, bus: u32, sentence: Vec<u8> },
     /// An NMEA 2000 message another node heard and this one did not.
     Nmea2000 { origin: u64, bus: u32, pgn: u32, source: u8, destination: u8, priority: u8, data: Vec<u8> },
+    /// An order for this node (see [`proto::command`]): it names this node,
+    /// or it names nobody. `direct`: it came straight through an instrument
+    /// bus, so from a device wired next to this node.
+    Command { origin: u64, code: u16, value: i32, direct: bool },
     /// Any other message (endpoint values), passed through as is.
     Raw { kind: u8, origin: u64, payload: Vec<u8> },
 }
@@ -566,7 +570,7 @@ impl Node {
         path.0 = now;
     }
 
-    fn handle(&mut self, message: Message) {
+    fn handle(&mut self, message: Message, direct: bool) {
         let origin = message.header.origin;
         let payload = message.payload;
         match Kind::from_u8(message.header.kind) {
@@ -648,6 +652,12 @@ impl Node {
                     });
                 }
             }
+            Some(Kind::Command) => {
+                let Ok(command) = proto::Command::decode(&payload) else { return };
+                if command.target == self.id || command.target == 0 {
+                    self.events.push_back(Event::Command { origin, code: command.code, value: command.value, direct });
+                }
+            }
             other => {
                 #[cfg(feature = "gateway")]
                 if other == Some(Kind::SignalK) {
@@ -695,7 +705,8 @@ impl Node {
                         self.forwarded.push_back((header.origin, header.seq, header.hops + 1));
                     }
                 }
-                self.handle(message);
+                let direct = from_class == Class::Bus && header.hops == 0;
+                self.handle(message, direct);
             }
         }
 
