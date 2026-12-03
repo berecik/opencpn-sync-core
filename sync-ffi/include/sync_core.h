@@ -160,9 +160,10 @@ int sc_gateway_wants(sc_node* node, const char* kind);
  * the clients of this gateway (it does not travel between nodes). lat, lon:
  * its centre; ppm, width, height: scale (pixels per metre at the equator)
  * and extent in the application's pixels, whatever the size of the JPEG;
- * rotation in radians. */
+ * rotation in radians; density: how many of those pixels make one point of
+ * the application's screen (2 on a high-density display). */
 void sc_gateway_chart(sc_node* node, double lat, double lon, double ppm, float rotation,
-                      uint32_t width, uint32_t height, const uint8_t* jpeg, size_t len);
+                      uint32_t width, uint32_t height, float density, const uint8_t* jpeg, size_t len);
 /* One line about the gateway, "" without one. Valid until the next call on
  * this node. */
 const char* sc_gateway_status(sc_node* node);

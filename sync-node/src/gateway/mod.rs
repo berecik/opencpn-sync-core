@@ -81,6 +81,10 @@ pub struct ChartPicture {
     pub height: u32,
     /// Rotation of the chart in radians.
     pub rotation: f32,
+    /// How many of those pixels make one point of the application's
+    /// screen (2 on a high-density display). A client that wants to show
+    /// what the application shows, point for point, multiplies `ppm` by it.
+    pub density: f32,
 }
 
 /// What a client asked the node to do.
@@ -196,7 +200,7 @@ impl Gateway {
     fn chart_message(number: u64, picture: &ChartPicture) -> Value {
         json!({
             "t": "chart", "seq": number, "lat": picture.lat, "lon": picture.lon, "ppm": picture.ppm,
-            "width": picture.width, "height": picture.height, "rot": picture.rotation,
+            "width": picture.width, "height": picture.height, "rot": picture.rotation, "density": picture.density,
         })
     }
 

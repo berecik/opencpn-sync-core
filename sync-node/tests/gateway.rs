@@ -461,10 +461,10 @@ fn a_picture_of_the_chart_is_announced_and_served() {
     let mut socket = rig.socket("/ws");
     rig.messages(&mut socket);
     assert!(rig.a.gateway_wants("chart"));
-    let picture = ChartPicture { lat: 54.5, lon: 18.6, ppm: 0.004, width: 1200, height: 800, rotation: 0.0 };
+    let picture = ChartPicture { lat: 54.5, lon: 18.6, ppm: 0.004, width: 1200, height: 800, rotation: 0.0, density: 2.0 };
     rig.a.gateway_chart(picture, b"\xff\xd8first".to_vec());
     let told = rig.messages(&mut socket);
-    assert_eq!(of_kind(&told, "chart"), vec![&json!({ "t": "chart", "seq": 1, "lat": 54.5, "lon": 18.6, "ppm": 0.004, "width": 1200, "height": 800, "rot": 0.0 })]);
+    assert_eq!(of_kind(&told, "chart"), vec![&json!({ "t": "chart", "seq": 1, "lat": 54.5, "lon": 18.6, "ppm": 0.004, "width": 1200, "height": 800, "rot": 0.0, "density": 2.0 })]);
     let (status, head, body) = rig.get("/chart.jpg?seq=1");
     assert_eq!((status, &body[..]), (200, &b"\xff\xd8first"[..]));
     assert!(head.contains("image/jpeg") && head.contains("no-store"));

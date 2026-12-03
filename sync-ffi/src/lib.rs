@@ -467,11 +467,12 @@ pub unsafe extern "C" fn sc_gateway_chart(
     rotation: f32,
     width: u32,
     height: u32,
+    density: f32,
     jpeg: *const u8,
     len: usize,
 ) {
     if let Some(n) = node.as_mut() {
-        let picture = sync_node::gateway::ChartPicture { lat, lon, ppm, width, height, rotation };
+        let picture = sync_node::gateway::ChartPicture { lat, lon, ppm, width, height, rotation, density: if density > 0.0 { density } else { 1.0 } };
         n.node.gateway_chart(picture, bytes(jpeg, len).to_vec());
     }
 }
