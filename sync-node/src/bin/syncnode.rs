@@ -3,6 +3,7 @@
 //!               [--view LAT LON PPM] [--waypoint NAME LAT LON]
 //!               [--sentence TEXT]... [--n2k PGN SOURCE HEXDATA]... [--repeat]
 //!               [--gateway PORT] [--token TEXT] [--tiles FILE]... [--announce]
+//!               [--web DIR]
 //!
 //! A node without an application behind it, for testing the transports on
 //! real networks: publishes a numbered value at --hz and reports the first
@@ -13,7 +14,8 @@
 //! moment (with --repeat: every second from then on); NMEA heard by other
 //! nodes is printed.
 //! --gateway opens the client gateway (web page on that port); --token is the
-//! control token, --tiles adds an MBTiles file, --announce turns DNS-SD on.
+//! control token, --tiles adds an MBTiles file, --announce turns DNS-SD on,
+//! --web names the directory with a web client's files.
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -72,6 +74,7 @@ fn main() {
             "--token" => gateway.get_or_insert_with(Default::default).control_token = value(),
             "--tiles" => gateway.get_or_insert_with(Default::default).tiles.push(value().into()),
             "--announce" => gateway.get_or_insert_with(Default::default).announce = true,
+            "--web" => gateway.get_or_insert_with(Default::default).web_root = Some(value().into()),
             other => panic!("unknown argument {other}"),
         }
     }

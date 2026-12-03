@@ -412,6 +412,7 @@ pub struct ScGateway {
     read_token: *const c_char,
     tiles: *const c_char,
     announce: u8,
+    web_root: *const c_char,
 }
 
 /// # Safety
@@ -426,6 +427,7 @@ pub unsafe extern "C" fn sc_gateway_open(node: *mut ScNode, config: *const ScGat
         read_token: text(c.read_token).unwrap_or_default(),
         tiles: text(c.tiles).unwrap_or_default().lines().filter(|line| !line.is_empty()).map(Into::into).collect(),
         announce: c.announce != 0,
+        web_root: text(c.web_root).map(Into::into),
     };
     match n.node.open_gateway(cfg) {
         Ok(port) => c_int::from(port),

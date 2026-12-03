@@ -190,7 +190,8 @@ fn the_page_and_the_resources_are_served() {
     let (status, head, body) = rig.get("/");
     assert_eq!(status, 200);
     assert!(head.contains("text/html"));
-    assert!(String::from_utf8(body).unwrap().contains("<!doctype html>"));
+    assert!(String::from_utf8(body).unwrap().contains("No web client is installed"));
+    assert_eq!(rig.get("/app.js").0, 404);
 
     let (status, _, body) = rig.get("/api/nodes");
     assert_eq!(status, 200);
@@ -420,5 +421,32 @@ fn charts_can_be_replaced_while_clients_are_connected() {
     assert_eq!(rig.get("/tiles/Test_Chart_1/3/4/2.png").0, 200);
     rig.a.gateway_charts(&[]);
     assert_eq!(rig.get("/tiles/Test_Chart_1/3/4/2.png").0, 404);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_files_of_a_web_client_are_served_and_nothing_else() {
+    let dir = std::env::temp_dir().join(format!("sync-gateway-test3-{}", std::process::id()));
+    let web = dir.join("web");
+    std::fs::create_dir_all(web.join("assets")).unwrap();
+    std::fs::write(web.join("index.html"), "<!doctype html>client").unwrap();
+    std::fs::write(web.join("assets/app.js"), "let a = 1;").unwrap();
+    std::fs::write(web.join(".hidden"), "no").unwrap();
+    std::fs::write(dir.join("secret.txt"), "outside the root").unwrap();
+    let mut rig = Rig::new(GatewayConfig { web_root: Some(web), ..GatewayConfig::default() });
+
+    for path in ["/", "/index.html", "/?token=x"] {
+        let (status, head, body) = rig.get(path);
+        assert_eq!((status, &body[..]), (200, &b"<!doctype html>client"[..]), "{path}");
+        assert!(head.contains("text/html") && head.contains("no-store"));
+    }
+    let (status, head, body) = rig.get("/assets/app.js");
+    assert_eq!((status, &body[..]), (200, &b"let a = 1;"[..]));
+    assert!(head.contains("text/javascript"));
+    for path in ["/../secret.txt", "/%2e%2e/secret.txt", "/assets/../../secret.txt", "/.hidden", "//etc/passwd", "/assets//app.js", "/missing.html", "/assets"] {
+        assert_eq!(rig.get(path).0, 404, "{path}");
+    }
+    // The fixed resources stay what they are.
+    assert_eq!(rig.get("/api/nodes").0, 200);
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -1,6 +1,6 @@
 //! The client gateway: what applications that are not nodes (a browser, a
 //! phone) talk to. One port serves a WebSocket with the node's events as
-//! JSON, a few HTTP resources, chart tiles and a small web page.
+//! JSON, a few HTTP resources, chart tiles and the files of a web client.
 //!
 //! Like the rest of the node it has no thread of its own: sockets are
 //! non-blocking and served from [`Gateway::poll`].
@@ -39,7 +39,10 @@ const CLIENTS_MAX: usize = 32;
 /// DNS-SD service type under which gateways are announced.
 pub const SERVICE: &str = "_opencpn-sync._tcp.local.";
 
-const PAGE: &str = include_str!("index.html");
+/// Shown when no web client is installed (`GatewayConfig::web_root`).
+const NO_CLIENT: &str = "<!doctype html><meta charset=\"utf-8\"><title>OpenCPN Sync</title>\
+<p>This is the client gateway of an OpenCPN Sync node. No web client is installed here.</p>\
+<p>The node's events are on the WebSocket <code>/ws</code>; see <code>/api/state</code> and <code>/api/nodes</code>.</p>";
 
 #[derive(Debug, Clone, Default)]
 pub struct GatewayConfig {
@@ -55,6 +58,9 @@ pub struct GatewayConfig {
     pub tiles: Vec<PathBuf>,
     /// Announce the gateway by DNS-SD.
     pub announce: bool,
+    /// Directory with the files of a web client, served under `/`
+    /// (`index.html` for `/`). Without it a short notice is shown.
+    pub web_root: Option<PathBuf>,
 }
 
 /// What a client asked the node to do.
@@ -253,16 +259,61 @@ impl Gateway {
         }
 
         let response = match request.path.as_str() {
-            "/" | "/index.html" => Response::ok("text/html; charset=utf-8", PAGE.as_bytes().to_vec()),
             "/api/nodes" => Response::json(&source.nodes()),
             "/api/state" => Response::json(&json!({ "node": source.hello(), "state": source.state() })),
             "/tiles" => Response::json(&self.tiles.index()),
-            path => match path.strip_prefix("/tiles/").and_then(|rest| self.tiles.get(rest)) {
-                Some((kind, tile)) => Response::ok(kind, tile).cached(),
-                None => Response::status(404, "Not Found"),
+            path => match path.strip_prefix("/tiles/") {
+                Some(rest) => match self.tiles.get(rest) {
+                    Some((kind, tile)) => Response::ok(kind, tile).cached(),
+                    None => Response::status(404, "Not Found"),
+                },
+                None => self.page(path),
             },
         };
         self.clients[index].answer(response);
+    }
+}
+
+/// Content type by file name, for what a web client consists of.
+fn content_type(name: &str) -> &'static str {
+    match name.rsplit('.').next().unwrap_or_default() {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" | "map" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "ico" => "image/x-icon",
+        "wasm" => "application/wasm",
+        "woff2" => "font/woff2",
+        "ttf" | "otf" => "font/ttf",
+        "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+impl Gateway {
+    /// A file of the web client. Only plain names below the root are
+    /// looked at: no `..`, no hidden files, nothing absolute.
+    fn page(&self, path: &str) -> Response {
+        let relative = path.trim_start_matches('/');
+        let relative = if relative.is_empty() { "index.html" } else { relative };
+        let Some(root) = &self.cfg.web_root else {
+            return if relative == "index.html" { Response::ok("text/html; charset=utf-8", NO_CLIENT.as_bytes().to_vec()) } else { Response::status(404, "Not Found") };
+        };
+        let plain = relative.split('/').all(|part| !part.is_empty() && !part.starts_with('.') && !part.contains(['\\', ':', '\0']));
+        if !plain {
+            return Response::status(404, "Not Found");
+        }
+        let mut file = root.join(relative);
+        if file.is_dir() {
+            file.push("index.html");
+        }
+        match std::fs::read(&file) {
+            Ok(body) => Response::ok(content_type(&file.to_string_lossy()), body),
+            Err(_) => Response::status(404, "Not Found"),
+        }
     }
 }
 

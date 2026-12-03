@@ -2711,7 +2711,7 @@ dependencies = [
 
 [[package]]
 name = "sync-ffi"
-version = "0.3.0"
+version = "0.6.0"
 dependencies = [
  "sync-node",
  "sync-proto",
@@ -2719,7 +2719,7 @@ dependencies = [
 
 [[package]]
 name = "sync-node"
-version = "0.3.0"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "if-addrs",
@@ -2734,7 +2734,7 @@ dependencies = [
 
 [[package]]
 name = "sync-proto"
-version = "0.3.0"
+version = "0.6.0"
 
 [[package]]
 name = "synstructure"

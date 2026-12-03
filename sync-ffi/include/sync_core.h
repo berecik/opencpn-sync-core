@@ -134,7 +134,7 @@ size_t sc_tunnel_next(sc_node* node, int tunnel, uint8_t* out, size_t cap);
 const char* sc_tunnel_status(sc_node* node);
 
 /* The client gateway: one TCP port with a WebSocket (/ws) carrying the
- * node's events as JSON, a few HTTP resources, chart tiles and a web page,
+ * node's events as JSON, a few HTTP resources, chart tiles and a web client,
  * for applications that are not nodes (browser, phone). Served from
  * sc_poll(). */
 typedef struct sc_gateway {
@@ -144,6 +144,8 @@ typedef struct sc_gateway {
   const char* read_token;     /* needed to read; NULL or "": anybody can */
   const char* tiles;          /* MBTiles files to serve, one path per line, or NULL */
   uint8_t announce;           /* announce by DNS-SD as _opencpn-sync._tcp */
+  const char* web_root;       /* directory with a web client's files, served under /;
+                                 NULL: a short notice instead */
 } sc_gateway;
 /* Returns the port, or 0 when it could not be opened (sc_describe() says
  * why). */
