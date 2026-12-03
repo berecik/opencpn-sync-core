@@ -11,7 +11,11 @@
 //!
 //! WebSocket, server to client, one JSON object per message, `t` names it:
 //! `hello`, `view`, `display`, `nodes`, `object`, `nmea0183`, `nmea2000`,
-//! `charts`, `signalk`.
+//! `charts`, `signalk`, `chart`.
+//!
+//! `chart` announces a picture of the chart as the node's application shows
+//! it right now (`/chart.jpg`), with where it is on Earth. It is for the
+//! clients of this node only and never travels between nodes.
 //! Client to server: `view`, `display`, `object` (the same fields), and
 //! `subscribe` with `kinds`, a list of the `t` values wanted.
 
@@ -63,6 +67,22 @@ pub struct GatewayConfig {
     pub web_root: Option<PathBuf>,
 }
 
+/// A picture of the chart as the application draws it, and where it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChartPicture {
+    /// Centre of the picture.
+    pub lat: f64,
+    pub lon: f64,
+    /// Scale and size in the application's own pixels (the picture itself
+    /// may have been made smaller): pixels per metre at the equator, as in
+    /// the shared view, and the extent in those pixels.
+    pub ppm: f64,
+    pub width: u32,
+    pub height: u32,
+    /// Rotation of the chart in radians.
+    pub rotation: f32,
+}
+
 /// What a client asked the node to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -110,6 +130,8 @@ pub struct Gateway {
     listener: TcpListener,
     clients: Vec<Client>,
     tiles: Tiles,
+    /// The latest picture of the chart: its number, where it is, the JPEG.
+    chart: Option<(u64, ChartPicture, Vec<u8>)>,
     #[allow(dead_code)] // kept for as long as the announcement should last
     announcement: Option<mdns_sd::ServiceDaemon>,
     problem: Option<String>,
@@ -133,7 +155,7 @@ impl Gateway {
             None => (None, None),
         };
         let tiles = Tiles::open(&cfg.tiles);
-        Ok(Gateway { cfg, listener, clients: Vec::new(), tiles, announcement, problem })
+        Ok(Gateway { cfg, listener, clients: Vec::new(), tiles, chart: None, announcement, problem })
     }
 
     pub fn port(&self) -> u16 {
@@ -168,6 +190,22 @@ impl Gateway {
         self.cfg.tiles = paths.to_vec();
         self.tiles = Tiles::open(paths);
         let message = json!({ "t": "charts", "charts": self.tiles.index() });
+        self.emit(&message);
+    }
+
+    fn chart_message(number: u64, picture: &ChartPicture) -> Value {
+        json!({
+            "t": "chart", "seq": number, "lat": picture.lat, "lon": picture.lon, "ppm": picture.ppm,
+            "width": picture.width, "height": picture.height, "rot": picture.rotation,
+        })
+    }
+
+    /// The application drew its chart: keeps the picture (a JPEG) for
+    /// `/chart.jpg` and tells the clients there is a new one.
+    pub fn set_chart(&mut self, picture: ChartPicture, jpeg: Vec<u8>) {
+        let number = self.chart.as_ref().map_or(1, |(number, ..)| number + 1);
+        let message = Self::chart_message(number, &picture);
+        self.chart = Some((number, picture, jpeg));
         self.emit(&message);
     }
 
@@ -252,7 +290,8 @@ impl Gateway {
             hello["t"] = json!("hello");
             hello["control"] = json!(access == Access::Control);
             hello["charts"] = self.tiles.index();
-            for message in std::iter::once(hello).chain(std::iter::once(source.nodes())).chain(source.state()) {
+            let chart = self.chart.as_ref().map(|(number, picture, _)| Self::chart_message(*number, picture));
+            for message in std::iter::once(hello).chain(std::iter::once(source.nodes())).chain(source.state()).chain(chart) {
                 client.output.extend_from_slice(&http::text_frame(message.to_string().as_bytes()));
             }
             return;
@@ -262,6 +301,10 @@ impl Gateway {
             "/api/nodes" => Response::json(&source.nodes()),
             "/api/state" => Response::json(&json!({ "node": source.hello(), "state": source.state() })),
             "/tiles" => Response::json(&self.tiles.index()),
+            "/chart.jpg" => match &self.chart {
+                Some((_, _, jpeg)) => Response::ok("image/jpeg", jpeg.clone()),
+                None => Response::status(404, "Not Found"),
+            },
             path => match path.strip_prefix("/tiles/") {
                 Some(rest) => match self.tiles.get(rest) {
                     Some((kind, tile)) => Response::ok(kind, tile).cached(),

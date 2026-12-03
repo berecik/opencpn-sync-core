@@ -21,6 +21,7 @@ A token goes in the address (`?token=...`) or in `Authorization: Bearer ...`.
 | `/ws` | the WebSocket |
 | `/api/nodes` | the `nodes` message |
 | `/api/state` | `{"node": {...}, "state": [messages]}`: view, display, objects |
+| `/chart.jpg` | the chart as the node's application shows it now (see `chart` below); 404 while there is none |
 | `/tiles` | list of chart sets |
 | `/tiles/<set>/<z>/<x>/<y>[.ext]` | one tile (XYZ numbering, `y` from the north) |
 
@@ -47,6 +48,7 @@ one `object` per waypoint and route). Afterwards whatever changes.
 | `nmea0183` | `s`: the sentence; `from`: node that heard it, null for this node's own instruments |
 | `nmea2000` | `pgn`, `src`, `dst`, `prio`, `data` (hex), `from` as above |
 | `charts` | `charts`: the list changed |
+| `chart` | a new picture is at `/chart.jpg`: `seq` (its number), `lat`, `lon` (its centre), `ppm`, `width`, `height` (scale and extent in the application's pixels; the JPEG may be smaller), `rot` (radians). Only nodes with an application that draws charts send it (the OpenCPN plugin), and only to their own clients |
 | `signalk` | `delta`: a Signal K delta as a server sent it; `self`: the vessel that server calls its own; `from` as above (null: the server this node is connected to) |
 
 Every NMEA event comes once, whichever node heard it.
