@@ -90,7 +90,9 @@ pub enum Event {
     Nmea2000 { origin: u64, bus: u32, pgn: u32, source: u8, destination: u8, priority: u8, data: Vec<u8> },
     /// An order for this node (see [`proto::command`]): it names this node,
     /// or it names nobody. `direct`: it came straight through an instrument
-    /// bus, so from a device wired next to this node.
+    /// bus, so from a device wired next to this node. An order that names
+    /// nobody may be told twice: first as it arrives by a network, then as
+    /// direct when the bus delivers it too.
     Command { origin: u64, code: u16, value: i32, direct: bool },
     /// Any other message (endpoint values), passed through as is.
     Raw { kind: u8, origin: u64, payload: Vec<u8> },
@@ -147,6 +149,8 @@ pub struct Node {
     /// Zenoh hand a node its own transmissions back; taken for arrivals they
     /// would show a path to the origin that does not exist.
     forwarded: VecDeque<(u64, u32, u8)>,
+    /// Orders handed to the application lately, and whether as direct.
+    commands_told: VecDeque<((u64, u32), bool)>,
     store: Store,
     bus: Bus,
     pending: HashMap<String, Pending>,
@@ -182,6 +186,7 @@ impl Node {
             nodes_told_at: 0,
             dedup: Box::new(Dedup::new()),
             forwarded: VecDeque::new(),
+            commands_told: VecDeque::new(),
             store,
             bus: Bus::new(nmea_rate),
             pending: HashMap::new(),
@@ -654,8 +659,22 @@ impl Node {
             }
             Some(Kind::Command) => {
                 let Ok(command) = proto::Command::decode(&payload) else { return };
-                if command.target == self.id || command.target == 0 {
+                // A copy that came by a network may get here before the one
+                // from the bus; the order is then told again as direct, once.
+                let id = (origin, message.header.seq);
+                let told = self.commands_told.iter().position(|(known, _)| *known == id);
+                let again = matches!(told, Some(at) if direct && !self.commands_told[at].1 && command.target == 0);
+                if (told.is_none() || again) && (command.target == self.id || command.target == 0) {
                     self.events.push_back(Event::Command { origin, code: command.code, value: command.value, direct });
+                }
+                match told {
+                    Some(at) => self.commands_told[at].1 |= direct,
+                    None => {
+                        if self.commands_told.len() == 32 {
+                            self.commands_told.pop_front();
+                        }
+                        self.commands_told.push_back((id, direct));
+                    }
                 }
             }
             other => {
@@ -683,8 +702,15 @@ impl Node {
                     continue;
                 }
                 self.touch(header.origin, &from_name, header.hops, now);
+                let direct = from_class == Class::Bus && header.hops == 0;
                 if !self.dedup.insert(header.origin, header.seq) {
-                    continue; // another path was faster
+                    // Another path was faster. For an order to nobody in
+                    // particular it still matters that it also came
+                    // straight from the device.
+                    if direct && header.kind == Kind::Command as u8 {
+                        self.handle(message, true);
+                    }
+                    continue;
                 }
                 if self.cfg.forward && header.hops < proto::MAX_HOPS {
                     let onward = Message { header: Header { hops: header.hops + 1, ..header }, payload: message.payload.clone() };
@@ -705,7 +731,6 @@ impl Node {
                         self.forwarded.push_back((header.origin, header.seq, header.hops + 1));
                     }
                 }
-                let direct = from_class == Class::Bus && header.hops == 0;
                 self.handle(message, direct);
             }
         }

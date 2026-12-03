@@ -455,12 +455,17 @@ fn an_order_reaches_the_node_it_names_and_the_nodes_next_to_the_device() {
     d.node.publish_raw(Kind::Command, &order(0, 7));
     cable.run(&mut [&mut a, &mut b, &mut c, &mut d], &clock, 1_000);
     assert_eq!(a.commands, vec![(4, command::KEY, 7, false)]);
-    assert_eq!(b.commands, vec![(4, command::KEY, 7, true)]);
-    assert_eq!(c.commands, vec![(4, command::KEY, 7, true)]);
+    // Each neighbour is told it is direct exactly once, also the one that
+    // got a relayed copy over the network first.
+    for neighbour in [&b, &c] {
+        assert_eq!(neighbour.commands.iter().filter(|c| c.3).collect::<Vec<_>>(), vec![&(4, command::KEY, 7, true)]);
+    }
+    assert!(b.commands.len() + c.commands.len() <= 3);
     assert!(d.commands.is_empty(), "not back to the sender");
     // Named: only that node hears of it.
     d.node.publish_raw(Kind::Command, &order(1, 9));
     cable.run(&mut [&mut a, &mut b, &mut c, &mut d], &clock, 1_000);
     assert_eq!(a.commands.last(), Some(&(4, command::KEY, 9, false)));
-    assert_eq!((a.commands.len(), b.commands.len(), c.commands.len(), d.commands.len()), (2, 1, 1, 0));
+    assert_eq!(a.commands.len(), 2);
+    assert!(b.commands.iter().chain(&c.commands).all(|c| c.2 == 7), "b and c are not named");
 }

@@ -49,7 +49,8 @@ enum {
   /* An input device (keypad, switch) asks something of this node: the
    * order names this node, or names nobody. Act on one that names nobody
    * only if `direct` is set: then it came straight through an instrument
-   * bus, from a device wired next to this node. */
+   * bus, from a device wired next to this node. Such an order may be told
+   * twice, the second time with `direct` set. */
   SC_EVENT_COMMAND = 8   /* origin, command_code, command_value, direct */
 };
 
