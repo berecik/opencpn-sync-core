@@ -20,12 +20,14 @@ struct App {
     db: BTreeMap<String, Vec<u8>>,
     views: Vec<View>,
     sentences: Vec<String>,
+    /// Orders from input devices: (origin, code, value, direct).
+    commands: Vec<(u64, u16, i32, bool)>,
 }
 
 impl App {
     fn new(name: &str, id: u64, clock: &ManualClock) -> App {
         let cfg = Config { name: name.into(), id: Some(id), ..Config::default() };
-        App { node: Node::new(cfg, Box::new(clock.clone())), tunnel: None, db: BTreeMap::new(), views: Vec::new(), sentences: Vec::new() }
+        App { node: Node::new(cfg, Box::new(clock.clone())), tunnel: None, db: BTreeMap::new(), views: Vec::new(), sentences: Vec::new(), commands: Vec::new() }
     }
 
     fn join(mut self, hub: &MemHub) -> App {
@@ -52,6 +54,7 @@ impl App {
                     self.node.object_applied(&guid, None);
                 }
                 Event::Nmea0183 { sentence, .. } => self.sentences.push(String::from_utf8(sentence).unwrap()),
+                Event::Command { origin, code, value, direct } => self.commands.push((origin, code, value, direct)),
                 _ => {}
             }
         }
@@ -442,20 +445,6 @@ fn an_order_reaches_the_node_it_names_and_the_nodes_next_to_the_device() {
     use sync_proto::{command, Command, Kind};
     let clock = ManualClock::default();
     let (mut cable, [mut a, mut b, mut c, mut d]) = bridged(&clock, false);
-    let orders = |apps: [&mut App; 4]| -> Vec<Vec<(u64, u16, i32, bool)>> {
-        apps.into_iter()
-            .map(|app| {
-                app.node.poll();
-                let mut got = Vec::new();
-                while let Some(event) = app.node.next_event() {
-                    if let Event::Command { origin, code, value, direct } = event {
-                        got.push((origin, code, value, direct));
-                    }
-                }
-                got
-            })
-            .collect()
-    };
     let order = |target, value| {
         let mut payload = [0u8; Command::LEN];
         Command { target, code: command::KEY, value }.encode(&mut payload).unwrap();
@@ -465,14 +454,13 @@ fn an_order_reaches_the_node_it_names_and_the_nodes_next_to_the_device() {
     // for its neighbours b and c, and not for a behind them.
     d.node.publish_raw(Kind::Command, &order(0, 7));
     cable.run(&mut [&mut a, &mut b, &mut c, &mut d], &clock, 1_000);
-    let got = orders([&mut a, &mut b, &mut c, &mut d]);
-    assert_eq!(got[0], vec![(4, command::KEY, 7, false)]);
-    assert_eq!(got[1], vec![(4, command::KEY, 7, true)]);
-    assert_eq!(got[2], vec![(4, command::KEY, 7, true)]);
-    assert!(got[3].is_empty(), "not back to the sender");
+    assert_eq!(a.commands, vec![(4, command::KEY, 7, false)]);
+    assert_eq!(b.commands, vec![(4, command::KEY, 7, true)]);
+    assert_eq!(c.commands, vec![(4, command::KEY, 7, true)]);
+    assert!(d.commands.is_empty(), "not back to the sender");
     // Named: only that node hears of it.
     d.node.publish_raw(Kind::Command, &order(1, 9));
     cable.run(&mut [&mut a, &mut b, &mut c, &mut d], &clock, 1_000);
-    let got = orders([&mut a, &mut b, &mut c, &mut d]);
-    assert_eq!(got, vec![vec![(4, command::KEY, 9, false)], vec![], vec![], vec![]]);
+    assert_eq!(a.commands.last(), Some(&(4, command::KEY, 9, false)));
+    assert_eq!((a.commands.len(), b.commands.len(), c.commands.len(), d.commands.len()), (2, 1, 1, 0));
 }
