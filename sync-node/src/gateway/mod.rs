@@ -83,7 +83,7 @@ pub struct ChartPicture {
     pub rotation: f32,
     /// How many of those pixels make one point of the application's
     /// screen (2 on a high-density display). A client that wants to show
-    /// what the application shows, point for point, multiplies `ppm` by it.
+    /// what the application shows, point for point, divides `ppm` by it.
     pub density: f32,
 }
 

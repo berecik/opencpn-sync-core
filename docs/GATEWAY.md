@@ -48,7 +48,7 @@ one `object` per waypoint and route). Afterwards whatever changes.
 | `nmea0183` | `s`: the sentence; `from`: node that heard it, null for this node's own instruments |
 | `nmea2000` | `pgn`, `src`, `dst`, `prio`, `data` (hex), `from` as above |
 | `charts` | `charts`: the list changed |
-| `chart` | a new picture is at `/chart.jpg`: `seq` (its number), `lat`, `lon` (its centre), `ppm`, `width`, `height` (scale and extent in the application's pixels; the JPEG may be smaller), `rot` (radians), `density` (application pixels per screen point there; the shared view's `ppm` times this is the scale per point). Only nodes with an application that draws charts send it (the OpenCPN plugin), and only to their own clients |
+| `chart` | a new picture is at `/chart.jpg`: `seq` (its number), `lat`, `lon` (its centre), `ppm`, `width`, `height` (scale and extent in the application's pixels; the JPEG may be smaller), `rot` (radians), `density` (application pixels per screen point there; the shared view's `ppm` divided by this is the scale per point, and a client that counts points multiplies by it what it sends as `view`. The first `view` comes before the first `chart`, so before this is known). Only nodes with an application that draws charts send it (the OpenCPN plugin), and only to their own clients |
 | `signalk` | `delta`: a Signal K delta as a server sent it; `self`: the vessel that server calls its own; `from` as above (null: the server this node is connected to) |
 
 Every NMEA event comes once, whichever node heard it.
