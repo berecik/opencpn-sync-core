@@ -45,6 +45,12 @@ it: the server's deltas go to the other nodes and to gateway clients; with
 marked with the source `opencpn-sync.<node>`. `tools/signalk-lab.sh` shows it
 with two servers in Docker.
 
+Chart files go from host to host: a daemon (or the plugin, through
+`sc_gateway_share`) shares groups of chart directories at its gateway
+(`[[gateway.share]]`), and a daemon keeps a copy of a group another host
+shares (`[[charts]]`), fetching what changed every hour. See
+`docs/GATEWAY.md`.
+
 `tools/bus-lab.sh` runs two daemons on a virtual CAN bus with a serial
 instrument (Linux, no root: `unshare -Urn tools/bus-lab.sh`). The daemon has
 not been run on a real CAN bus or serial port yet. Packages are built in

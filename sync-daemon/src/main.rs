@@ -185,6 +185,30 @@ fn tunnel_config(link: Link, mode: Tunnel, rate: u32, carry_nmea: bool, bus: u32
     (mode != Tunnel::Off).then_some(TunnelConfig { link, rate, call: mode == Tunnel::Call, carry_nmea, bus: Some(bus) })
 }
 
+/// Keeps a copy of a chart group another host shares: now, and again
+/// every so often, fetching what changed. Runs for as long as the daemon.
+fn keep_chart_copy(copy: config::ChartCopy) {
+    let every = Duration::from_secs(60 * u64::from(if copy.every == 0 { 60 } else { copy.every }));
+    let mut said = String::new();
+    while !STOP.load(Ordering::Relaxed) {
+        let result = sync_node::gateway::fetch::copy_group(&copy.from, &copy.token, &copy.group, &copy.into, &mut |_, _| {});
+        let (text, retry) = match result {
+            Ok((folder, copied)) if copied.fetched > 0 => (format!("charts \"{}\" from {}: {} of {} files fetched ({} bytes) into {}", copy.group, copy.from, copied.fetched, copied.files, copied.bytes, folder.display()), every),
+            Ok((_, copied)) => (format!("charts \"{}\" from {}: {} files, up to date", copy.group, copy.from, copied.files), every),
+            // the other host may be off for now: look again soon
+            Err(problem) => (format!("charts \"{}\" from {}: {problem}", copy.group, copy.from), Duration::from_secs(60).min(every)),
+        };
+        if text != said {
+            log(&text);
+            said = text;
+        }
+        let asleep = Instant::now();
+        while asleep.elapsed() < retry && !STOP.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+}
+
 fn run(config: Config) -> Result<(), String> {
     let name = if config.name.is_empty() { host_name() } else { config.name.clone() };
     let version = env!("CARGO_PKG_VERSION_MAJOR").parse::<u16>().unwrap_or(0) << 8 | env!("CARGO_PKG_VERSION_MINOR").parse::<u16>().unwrap_or(0);
@@ -266,6 +290,7 @@ fn run(config: Config) -> Result<(), String> {
             control_token: config.gateway.control_token.clone(),
             read_token: config.gateway.read_token.clone(),
             tiles: config.gateway.charts.clone(),
+            shares: config.gateway.share.iter().map(|share| sync_node::gateway::shares::Share { name: share.name.clone(), dirs: share.dirs.clone() }).collect(),
             announce: config.gateway.announce,
             web_root: config.gateway.web.clone(),
         };
@@ -273,6 +298,10 @@ fn run(config: Config) -> Result<(), String> {
             Ok(_) => log(node.gateway_status()),
             Err(e) => log(format!("gateway unavailable: {e}")),
         }
+    }
+
+    for copy in config.charts.clone() {
+        std::thread::spawn(move || keep_chart_copy(copy));
     }
 
     let start = Instant::now();

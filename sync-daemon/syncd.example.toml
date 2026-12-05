@@ -34,6 +34,20 @@ state = "/var/lib/opencpn-sync/state.txt"
 web = "/usr/share/opencpn-sync/web"
 #charts = ["/home/pi/charts/coast.mbtiles"]
 
+# Chart directories given to other hosts as files, so that each can draw
+# its charts alone.
+#[[gateway.share]]
+#name = "Baltic"
+#dirs = ["/home/pi/charts/CM93"]
+
+# A copy kept of a chart group another host shares, in `into`/<group>.
+#[[charts]]
+#from = "192.0.2.10:27690"
+#group = "Baltic"
+#into = "/home/pi/charts"
+#token = ""             # the other host's read token, if it has one
+#every = 60             # minutes between looks at the other host
+
 # An NMEA 2000 bus (SocketCAN). `tunnel` is the link to other nodes on the
 # same bus: "off", "answer" (transmit only while another node is heard) or
 # "call" (also call into the silence; one node per bus has to).
