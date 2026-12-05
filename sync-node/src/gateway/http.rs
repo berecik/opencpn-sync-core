@@ -62,6 +62,11 @@ impl Request {
         Some(Request { method: method.to_string(), path: unescape(path), query, headers })
     }
 
+    /// A parameter of the query string.
+    pub fn param(&self, key: &str) -> Option<&str> {
+        self.query.get(key).map(String::as_str)
+    }
+
     /// The token the client presents: `?token=` or a bearer authorization.
     pub fn token(&self) -> &str {
         if let Some(token) = self.query.get("token") {
@@ -107,6 +112,10 @@ impl Response {
 
     pub fn status(status: u16, reason: &'static str) -> Response {
         Response { status, reason, kind: "text/plain", body: reason.as_bytes().to_vec(), cached: false }
+    }
+
+    pub fn bytes(body: Vec<u8>) -> Response {
+        Response::ok("application/octet-stream", body)
     }
 
     /// The content never changes under this address (chart tiles).

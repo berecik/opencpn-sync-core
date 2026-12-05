@@ -11,7 +11,11 @@
 //!
 //! WebSocket, server to client, one JSON object per message, `t` names it:
 //! `hello`, `view`, `display`, `nodes`, `object`, `nmea0183`, `nmea2000`,
-//! `charts`, `signalk`, `chart`.
+//! `charts`, `signalk`, `chart`, `shares`.
+//!
+//! Chart files for clients that keep their own copy (see [`shares`]):
+//! `/charts` lists the groups the host shares, `/charts/index?group=` the
+//! files of one, `/charts/data?group=&v=&at=` a piece of its bytes.
 //!
 //! `chart` announces a picture of the chart as the node's application shows
 //! it right now (`/chart.jpg`), with where it is on Earth. It is for the
@@ -19,7 +23,9 @@
 //! Client to server: `view`, `display`, `object` (the same fields), and
 //! `subscribe` with `kinds`, a list of the `t` values wanted.
 
+pub mod fetch;
 mod http;
+pub mod shares;
 pub mod tiles;
 
 use std::collections::HashSet;
@@ -31,6 +37,7 @@ use serde_json::{json, Value};
 use sync_proto as proto;
 
 use http::{Request, Response};
+use shares::{Refusal, Share, Shares};
 use tiles::Tiles;
 
 /// A request head, or a message from a client, larger than this ends the
@@ -60,6 +67,8 @@ pub struct GatewayConfig {
     pub read_token: String,
     /// MBTiles files to serve as chart tiles.
     pub tiles: Vec<PathBuf>,
+    /// Groups of chart directories whose files clients may copy.
+    pub shares: Vec<Share>,
     /// Announce the gateway by DNS-SD.
     pub announce: bool,
     /// Directory with the files of a web client, served under `/`
@@ -134,6 +143,7 @@ pub struct Gateway {
     listener: TcpListener,
     clients: Vec<Client>,
     tiles: Tiles,
+    shares: Shares,
     /// The latest picture of the chart: its number, where it is, the JPEG.
     chart: Option<(u64, ChartPicture, Vec<u8>)>,
     #[allow(dead_code)] // kept for as long as the announcement should last
@@ -159,7 +169,8 @@ impl Gateway {
             None => (None, None),
         };
         let tiles = Tiles::open(&cfg.tiles);
-        Ok(Gateway { cfg, listener, clients: Vec::new(), tiles, chart: None, announcement, problem })
+        let shares = Shares::new(cfg.shares.clone());
+        Ok(Gateway { cfg, listener, clients: Vec::new(), tiles, shares, chart: None, announcement, problem })
     }
 
     pub fn port(&self) -> u16 {
@@ -170,6 +181,9 @@ impl Gateway {
     pub fn describe(&self) -> String {
         let sockets = self.clients.iter().filter(|c| matches!(c.stage, Stage::Socket { .. })).count();
         let mut text = format!("gateway on port {}, {} clients, {} chart sets", self.port(), sockets, self.tiles.len());
+        if !self.shares.is_empty() {
+            text += &format!(", {} chart groups shared", self.shares.len());
+        }
         if self.cfg.control_token.is_empty() {
             text += ", read only";
         }
@@ -194,6 +208,15 @@ impl Gateway {
         self.cfg.tiles = paths.to_vec();
         self.tiles = Tiles::open(paths);
         let message = json!({ "t": "charts", "charts": self.tiles.index() });
+        self.emit(&message);
+    }
+
+    /// Replaces the groups of chart directories clients may copy and
+    /// tells the clients.
+    pub fn set_shares(&mut self, shares: Vec<Share>) {
+        self.cfg.shares = shares.clone();
+        self.shares = Shares::new(shares);
+        let message = json!({ "t": "shares", "groups": self.shares.summary() });
         self.emit(&message);
     }
 
@@ -294,6 +317,7 @@ impl Gateway {
             hello["t"] = json!("hello");
             hello["control"] = json!(access == Access::Control);
             hello["charts"] = self.tiles.index();
+            hello["shares"] = self.shares.summary();
             let chart = self.chart.as_ref().map(|(number, picture, _)| Self::chart_message(*number, picture));
             for message in std::iter::once(hello).chain(std::iter::once(source.nodes())).chain(source.state()).chain(chart) {
                 client.output.extend_from_slice(&http::text_frame(message.to_string().as_bytes()));
@@ -305,6 +329,22 @@ impl Gateway {
             "/api/nodes" => Response::json(&source.nodes()),
             "/api/state" => Response::json(&json!({ "node": source.hello(), "state": source.state() })),
             "/tiles" => Response::json(&self.tiles.index()),
+            "/charts" => Response::json(&self.shares.list()),
+            "/charts/index" => match self.shares.index(request.param("group").unwrap_or_default()) {
+                Some(index) => Response::json(&index),
+                None => Response::status(404, "Not Found"),
+            },
+            "/charts/data" => {
+                let at = request.param("at").unwrap_or("0").parse::<u64>();
+                let group = request.param("group").unwrap_or_default();
+                match at.map(|at| self.shares.data(group, request.param("v").unwrap_or_default(), at)) {
+                    Ok(Ok(piece)) => Response::bytes(piece),
+                    Ok(Err(Refusal::Unknown)) => Response::status(404, "Not Found"),
+                    Ok(Err(Refusal::Changed)) => Response::status(409, "Conflict"),
+                    Ok(Err(Refusal::Beyond)) => Response::status(416, "Range Not Satisfiable"),
+                    Err(_) => Response::status(400, "Bad Request"),
+                }
+            }
             "/chart.jpg" => match &self.chart {
                 Some((_, _, jpeg)) => Response::ok("image/jpeg", jpeg.clone()),
                 None => Response::status(404, "Not Found"),

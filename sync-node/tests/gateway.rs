@@ -484,3 +484,174 @@ fn a_picture_of_the_chart_is_announced_and_served() {
     rig.pump(4);
     assert!(!rig.a.gateway_wants("chart"), "nobody wants pictures any more");
 }
+
+/// A group of chart directories on disk: two directories of one name and
+/// files small, empty and larger than a piece.
+fn chart_group(test: &str) -> (PathBuf, Vec<(String, Vec<u8>)>) {
+    let dir = std::env::temp_dir().join(format!("sync-shares-{test}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let big: Vec<u8> = (0..sync_node::gateway::shares::CHUNK as usize + 70_000).map(|i| (i % 251) as u8).collect();
+    let files = vec![
+        ("CM93/00300000/A/cell.A".to_string(), b"first cell".to_vec()),
+        ("CM93/CM93OBJ.DIC".to_string(), b"AIRARE|1|PA".to_vec()),
+        ("CM93/big.bin".to_string(), big),
+        ("CM93/empty".to_string(), Vec::new()),
+        ("CM93-2/other.000".to_string(), b"second directory".to_vec()),
+    ];
+    for (path, body) in &files {
+        // the second directory is another "CM93" elsewhere on the host
+        let on_disk = match path.strip_prefix("CM93-2/") {
+            Some(rest) => dir.join("more/CM93").join(rest),
+            None => dir.join(path),
+        };
+        std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
+        std::fs::write(on_disk, body).unwrap();
+    }
+    std::fs::write(dir.join("CM93/.hidden"), b"not shared").unwrap();
+    (dir, files)
+}
+
+fn share(dir: &std::path::Path) -> Vec<sync_node::gateway::shares::Share> {
+    vec![sync_node::gateway::shares::Share { name: "Baltic Sea".into(), dirs: vec![dir.join("CM93"), dir.join("more/CM93")] }]
+}
+
+#[test]
+fn a_client_copies_the_files_of_a_shared_chart_group() {
+    let (dir, files) = chart_group("copy");
+    let mut rig = Rig::new(GatewayConfig { shares: share(&dir), ..GatewayConfig::default() });
+
+    let (status, _, body) = rig.get("/charts");
+    assert_eq!(status, 200);
+    let groups: Value = serde_json::from_slice(&body).unwrap();
+    let total: u64 = files.iter().map(|(_, body)| body.len() as u64).sum();
+    assert_eq!((groups[0]["name"].as_str(), groups[0]["files"].as_u64(), groups[0]["bytes"].as_u64()), (Some("Baltic Sea"), Some(5), Some(total)));
+
+    let (status, _, body) = rig.get("/charts/index?group=Baltic+Sea");
+    assert_eq!(status, 200);
+    let index: Value = serde_json::from_slice(&body).unwrap();
+    let version = index["version"].as_str().unwrap().to_string();
+    assert_eq!(index["version"], groups[0]["version"]);
+    let listed: Vec<(String, u64)> = index["files"].as_array().unwrap().iter().map(|f| (f[0].as_str().unwrap().to_string(), f[1].as_u64().unwrap())).collect();
+    let mut expected: Vec<(String, u64)> = files.iter().map(|(path, body)| (path.clone(), body.len() as u64)).collect();
+    expected.sort();
+    assert_eq!(listed, expected, "sorted by path, the hidden file left out");
+    assert!(index["files"][0][2].as_u64().unwrap() > 1_600_000_000, "a time of change");
+
+    // the stream, piece by piece, is the files one after the other
+    let mut stream = Vec::new();
+    loop {
+        let (status, _, piece) = rig.get(&format!("/charts/data?group=Baltic%20Sea&v={version}&at={}", stream.len()));
+        assert_eq!(status, 200);
+        assert!(piece.len() as u64 <= sync_node::gateway::shares::CHUNK);
+        if piece.is_empty() {
+            break;
+        }
+        stream.extend_from_slice(&piece);
+    }
+    let mut sorted = files.clone();
+    sorted.sort();
+    let whole: Vec<u8> = sorted.iter().flat_map(|(_, body)| body.clone()).collect();
+    assert_eq!(stream.len(), whole.len());
+    assert!(stream == whole);
+
+    // from the middle of a file on: where a broken copy goes on
+    let (_, _, piece) = rig.get(&format!("/charts/data?group=Baltic%20Sea&v={version}&at=5"));
+    assert_eq!(&piece[..11], &whole[5..16]);
+
+    assert_eq!(rig.get(&format!("/charts/data?group=Baltic%20Sea&v={version}&at={}", whole.len() + 1)).0, 416);
+    assert_eq!(rig.get(&format!("/charts/data?group=Nowhere&v={version}&at=0")).0, 404);
+    assert_eq!(rig.get("/charts/index?group=Nowhere").0, 404);
+    assert_eq!(rig.get(&format!("/charts/data?group=Baltic%20Sea&v={version}&at=x")).0, 400);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_client_is_told_when_the_shared_files_changed() {
+    let (dir, _) = chart_group("changed");
+    let mut rig = Rig::new(GatewayConfig { shares: share(&dir), ..GatewayConfig::default() });
+    let index: Value = serde_json::from_slice(&rig.get("/charts/index?group=Baltic+Sea").2).unwrap();
+    let version = index["version"].as_str().unwrap().to_string();
+
+    assert_eq!(rig.get("/charts/data?group=Baltic+Sea&v=an-older-list&at=0").0, 409);
+    // a file grew behind the list's back: its bytes are not given as the old file's
+    std::fs::write(dir.join("CM93/CM93OBJ.DIC"), b"AIRARE|1|PA|6|Airport area").unwrap();
+    assert_eq!(rig.get(&format!("/charts/data?group=Baltic+Sea&v={version}&at=0")).0, 409);
+
+    // the host shares something else: clients hear of it, the old list is void
+    let mut socket = rig.socket("/ws");
+    rig.messages(&mut socket);
+    rig.a.share_charts(vec![sync_node::gateway::shares::Share { name: "Atlantic".into(), dirs: vec![dir.join("more/CM93")] }]);
+    let told = rig.messages(&mut socket);
+    let shares = told.iter().find(|m| m["t"] == "shares").expect("a shares message");
+    assert_eq!((shares["groups"][0]["name"].as_str(), shares["groups"][0]["files"].as_u64()), (Some("Atlantic"), Some(1)));
+    assert_eq!(rig.get("/charts/index?group=Baltic+Sea").0, 404);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn shared_chart_files_need_the_read_token_like_everything_else() {
+    let (dir, _) = chart_group("token");
+    let mut rig = Rig::new(GatewayConfig { read_token: "look".into(), shares: share(&dir), ..GatewayConfig::default() });
+    assert_eq!(rig.get("/charts").0, 401);
+    assert_eq!(rig.get("/charts/index?group=Baltic+Sea").0, 401);
+    assert_eq!(rig.get("/charts?token=look").0, 200);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Runs a copy on a thread of its own while the test serves the gateway.
+fn copy_while_serving(rig: &mut Rig, token: &str, group: &str, into: &std::path::Path) -> Result<sync_node::gateway::fetch::Copied, String> {
+    let (host, token, group, into) = (format!("127.0.0.1:{}", rig.port), token.to_string(), group.to_string(), into.to_path_buf());
+    let copy = std::thread::spawn(move || sync_node::gateway::fetch::copy_group(&host, &token, &group, &into, &mut |_, _| {}).map(|(_, copied)| copied).map_err(|e| e.to_string()));
+    while !copy.is_finished() {
+        rig.a.poll();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    copy.join().unwrap()
+}
+
+#[test]
+fn a_host_keeps_a_copy_of_a_group_another_host_shares() {
+    let (dir, files) = chart_group("fetch");
+    let mut rig = Rig::new(GatewayConfig { read_token: "look".into(), shares: share(&dir), ..GatewayConfig::default() });
+    let into = dir.join("copy");
+    let total: u64 = files.iter().map(|(_, body)| body.len() as u64).sum();
+
+    assert_eq!(copy_while_serving(&mut rig, "", "Baltic Sea", &into).unwrap_err(), "the host asks for a token");
+    assert_eq!(copy_while_serving(&mut rig, "look", "Nowhere", &into).unwrap_err(), "the host shares no such chart group");
+
+    let copied = copy_while_serving(&mut rig, "look", "Baltic Sea", &into).unwrap();
+    assert_eq!((copied.files, copied.fetched, copied.bytes), (5, 5, total));
+    for (path, body) in &files {
+        assert!(std::fs::read(into.join("Baltic Sea").join(path)).unwrap() == *body, "{path}");
+    }
+    let source = std::fs::metadata(dir.join("CM93/CM93OBJ.DIC")).unwrap().modified().unwrap();
+    let copy = std::fs::metadata(into.join("Baltic Sea/CM93/CM93OBJ.DIC")).unwrap().modified().unwrap();
+    assert!(source.duration_since(copy).unwrap_or_default().as_secs() < 1, "the time of change is the host's");
+    let marker: Value = serde_json::from_slice(&std::fs::read(into.join("Baltic Sea").join(sync_node::gateway::fetch::MARKER)).unwrap()).unwrap();
+    assert_eq!(marker["complete"], true);
+
+    // nothing changed: nothing is fetched
+    let copied = copy_while_serving(&mut rig, "look", "Baltic Sea", &into).unwrap();
+    assert_eq!((copied.files, copied.fetched, copied.bytes), (5, 0, 0));
+
+    // a file changed, one went, one was lost from the copy
+    std::fs::write(dir.join("CM93/CM93OBJ.DIC"), b"AIRARE|1|PA|6|Airport area").unwrap();
+    std::fs::remove_file(dir.join("CM93/00300000/A/cell.A")).unwrap();
+    std::fs::remove_file(into.join("Baltic Sea/CM93-2/other.000")).unwrap();
+    rig.a.share_charts(share(&dir)); // the host looks at its files again
+    let copied = copy_while_serving(&mut rig, "look", "Baltic Sea", &into).unwrap();
+    assert_eq!((copied.files, copied.fetched), (4, 2));
+    assert_eq!(std::fs::read(into.join("Baltic Sea/CM93/CM93OBJ.DIC")).unwrap(), b"AIRARE|1|PA|6|Airport area");
+    assert!(!into.join("Baltic Sea/CM93/00300000").exists(), "what the host no longer has is gone, empty folders too");
+    assert!(into.join("Baltic Sea/CM93-2/other.000").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_group_name_cannot_lead_out_of_the_folder() {
+    use sync_node::gateway::fetch::folder_name;
+    assert_eq!(folder_name("Baltic Sea"), "Baltic Sea");
+    assert_eq!(folder_name("../.."), "_._..");
+    assert_eq!(folder_name(".."), "_.");
+    assert_eq!(folder_name(""), "charts");
+}

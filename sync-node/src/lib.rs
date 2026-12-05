@@ -794,6 +794,15 @@ impl Node {
         Ok(port)
     }
 
+    /// The groups of chart directories whose files the gateway gives to
+    /// clients from now on.
+    #[cfg(feature = "gateway")]
+    pub fn share_charts(&mut self, shares: Vec<gateway::shares::Share>) {
+        if let Some(gateway) = &mut self.gateway {
+            gateway.set_shares(shares);
+        }
+    }
+
     /// The MBTiles files the gateway serves as chart tiles from now on.
     #[cfg(feature = "gateway")]
     pub fn gateway_charts(&mut self, paths: &[PathBuf]) {

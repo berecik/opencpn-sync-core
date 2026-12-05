@@ -436,6 +436,7 @@ pub unsafe extern "C" fn sc_gateway_open(node: *mut ScNode, config: *const ScGat
         control_token: text(c.control_token).unwrap_or_default(),
         read_token: text(c.read_token).unwrap_or_default(),
         tiles: text(c.tiles).unwrap_or_default().lines().filter(|line| !line.is_empty()).map(Into::into).collect(),
+        shares: Vec::new(),
         announce: c.announce != 0,
         web_root: text(c.web_root).map(Into::into),
     };
@@ -455,6 +456,21 @@ pub unsafe extern "C" fn sc_gateway_charts(node: *mut ScNode, tiles: *const c_ch
     if let Some(n) = node.as_mut() {
         let paths: Vec<std::path::PathBuf> = text(tiles).unwrap_or_default().lines().filter(|line| !line.is_empty()).map(Into::into).collect();
         n.node.gateway_charts(&paths);
+    }
+}
+
+/// # Safety
+/// `node` is NULL or came from `sc_open`; `name` and `dirs` are NULL or
+/// strings.
+#[no_mangle]
+pub unsafe extern "C" fn sc_gateway_share(node: *mut ScNode, name: *const c_char, dirs: *const c_char) {
+    if let Some(n) = node.as_mut() {
+        let dirs: Vec<std::path::PathBuf> = text(dirs).unwrap_or_default().lines().filter(|line| !line.is_empty()).map(Into::into).collect();
+        let shares = match text(name) {
+            Some(name) if !name.is_empty() && !dirs.is_empty() => vec![sync_node::gateway::shares::Share { name, dirs }],
+            _ => Vec::new(),
+        };
+        n.node.share_charts(shares);
     }
 }
 

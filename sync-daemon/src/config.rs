@@ -61,6 +61,34 @@ pub struct Gateway {
     pub announce: bool,
     pub web: Option<PathBuf>,
     pub charts: Vec<PathBuf>,
+    /// Groups of chart directories whose files clients may copy, to work
+    /// without this host.
+    pub share: Vec<Share>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Share {
+    /// What clients see the group as.
+    pub name: String,
+    pub dirs: Vec<PathBuf>,
+}
+
+/// A chart group another host shares, of which this host keeps a copy.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ChartCopy {
+    /// "address:port" of the other host's gateway.
+    pub from: String,
+    pub group: String,
+    /// The copy is the folder of the group's name below this directory.
+    pub into: PathBuf,
+    /// The other host's read token, if it asks for one.
+    #[serde(default)]
+    pub token: String,
+    /// Minutes between looks at the other host (0: the default, 60).
+    #[serde(default)]
+    pub every: u32,
 }
 
 /// A Signal K server this node is a client of.
@@ -130,6 +158,8 @@ pub struct Config {
     pub tunnel_nmea: bool,
     pub network: Network,
     pub gateway: Gateway,
+    /// Copies kept of chart groups other hosts share.
+    pub charts: Vec<ChartCopy>,
     pub nmea2000: Vec<Nmea2000>,
     pub nmea0183: Vec<Nmea0183>,
     /// "address:port" where every NMEA 0183 sentence the node knows (its
@@ -171,6 +201,14 @@ mod tests {
             port = 27690
             control_token = "secret"
             charts = ["/charts/a.mbtiles"]
+
+            [[gateway.share]]
+            name = "Baltic"
+            dirs = ["/charts/CM93", "/charts/ENC"]
+            [[charts]]
+            from = "192.0.2.10:27690"
+            group = "Baltic"
+            into = "/var/lib/charts"
             [[nmea2000]]
             device = "can0"
             tunnel = "call"
@@ -186,6 +224,8 @@ mod tests {
         .unwrap();
         assert_eq!((config.name.as_str(), config.network.namespace.as_str()), ("pi", "boat"));
         assert_eq!((config.gateway.port, config.gateway.control_token.as_str(), config.gateway.charts.len()), (27690, "secret", 1));
+        assert_eq!((config.gateway.share[0].name.as_str(), config.gateway.share[0].dirs.len()), ("Baltic", 2));
+        assert_eq!((config.charts[0].group.as_str(), config.charts[0].every, config.charts[0].token.as_str()), ("Baltic", 0, ""));
         assert_eq!((config.nmea2000[0].device.as_str(), config.nmea2000[0].tunnel, config.nmea2000[0].share), ("can0", Tunnel::Call, true));
         assert_eq!((config.nmea0183[0].baud, config.nmea0183[0].share, config.nmea0183[0].tunnel), (38400, false, Tunnel::Answer));
         assert_eq!((config.nmea0183[1].baud, config.nmea0183[1].tunnel), (4800, Tunnel::Off));
