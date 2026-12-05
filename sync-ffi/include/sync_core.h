@@ -167,6 +167,10 @@ int sc_gateway_open(sc_node* node, const sc_gateway* config);
 /* The MBTiles files to serve from now on (one path per line), replacing the
  * previous list; connected clients are told. */
 void sc_gateway_charts(sc_node* node, const char* tiles);
+/* The group of chart directories (one path per line) whose files clients
+ * may copy to work without this host, under the name clients see; replaces
+ * the previous one. NULL or empty name or dirs: nothing is shared. */
+void sc_gateway_share(sc_node* node, const char* name, const char* dirs);
 /* 1 while a client of the gateway would get messages of this kind ("chart",
  * "nmea0183", ...): lets the application skip work nobody waits for. */
 int sc_gateway_wants(sc_node* node, const char* kind);

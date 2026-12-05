@@ -24,10 +24,39 @@ A token goes in the address (`?token=...`) or in `Authorization: Bearer ...`.
 | `/chart.jpg` | the chart as the node's application shows it now (see `chart` below); 404 while there is none |
 | `/tiles` | list of chart sets |
 | `/tiles/<set>/<z>/<x>/<y>[.ext]` | one tile (XYZ numbering, `y` from the north) |
+| `/charts` | the chart groups this host shares as files |
+| `/charts/index?group=NAME` | the files of a group |
+| `/charts/data?group=NAME&v=VERSION&at=BYTE` | a piece of the group's bytes |
 
 Chart sets are the MBTiles files of the node; each entry of the list has
 `name`, `title`, `format`, `minzoom`, `maxzoom`, `bounds` (west, south, east,
 north, or null).
+
+## Chart files for other hosts
+
+Only a host draws charts, so only a host needs chart files; a client shows
+what its host draws. A host that shares a group of chart directories lets
+another host keep a copy and so draw its charts alone.
+
+`/charts` lists the groups: `name`, `files`, `bytes`, `version`.
+`/charts/index` gives `name`, `version`, `bytes`, `chunk` and `files`, each
+`[path, size, changed]`: the path below the copy's folder (`/` between the
+parts, the first part is the shared directory's name), the size in bytes,
+the time of change in seconds since 1970. The list is sorted by path.
+
+The bytes of a group are one stream: the files one after the other in the
+order of the list. `/charts/data` answers at most `chunk` bytes of it from
+byte `at` on, nothing at its end. The reader cuts the stream into files by
+the sizes of the list; a copy that broke off asks only for the files it
+lacks. `version` changes when any path, size or time changes; a piece is
+given only for the version named, otherwise the answer is 409 and the
+reader starts from the list again. 404: no such group; 416: past the end.
+
+Hidden files and links below a shared directory are not given out. The
+viewing token, if set, is needed like everywhere else.
+
+The reading side is `sync_node::gateway::fetch::copy_group`; the daemon
+uses it for its `[[charts]]` entries.
 
 ## WebSocket
 
@@ -40,7 +69,7 @@ one `object` per waypoint and route). Afterwards whatever changes.
 
 | `t` | Fields |
 |---|---|
-| `hello` | `name`, `id`, `version` of the node; `control` (true when the token allows changes); `charts` (as `/tiles`) |
+| `hello` | `name`, `id`, `version` of the node; `control` (true when the token allows changes); `charts` (as `/tiles`); `shares` (as `/charts`) |
 | `nodes` | `nodes`: list of `name`, `id`, `version`, `age` (s since heard), `paths`, `same_bus`; every 5 s |
 | `view` | `lat`, `lon`, `ppm` (pixels per metre at the equator: `256 * 2^zoom / 40075016.686`), `rot` (radians) |
 | `display` | `flags`, `category` |
@@ -48,6 +77,7 @@ one `object` per waypoint and route). Afterwards whatever changes.
 | `nmea0183` | `s`: the sentence; `from`: node that heard it, null for this node's own instruments |
 | `nmea2000` | `pgn`, `src`, `dst`, `prio`, `data` (hex), `from` as above |
 | `charts` | `charts`: the list changed |
+| `shares` | `groups` (as `/charts`): the host shares other chart groups now |
 | `chart` | a new picture is at `/chart.jpg`: `seq` (its number), `lat`, `lon` (its centre), `ppm`, `width`, `height` (scale and extent in the application's pixels; the JPEG may be smaller), `rot` (radians), `density` (application pixels per screen point there; the shared view's `ppm` times this is the scale per point). Only nodes with an application that draws charts send it (the OpenCPN plugin), and only to their own clients |
 | `signalk` | `delta`: a Signal K delta as a server sent it; `self`: the vessel that server calls its own; `from` as above (null: the server this node is connected to) |
 
