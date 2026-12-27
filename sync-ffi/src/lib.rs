@@ -530,6 +530,8 @@ struct CopyProgress {
 /// A chart copy under way in its own thread.
 pub struct ScChartCopy {
     progress: std::sync::Arc<std::sync::Mutex<CopyProgress>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
     // Storage behind the pointers handed out.
     folder: CString,
     message: CString,
@@ -554,28 +556,38 @@ pub unsafe extern "C" fn sc_chart_copy_start(host: *const c_char, token: *const 
     let token = text(token).unwrap_or_default();
     let progress = std::sync::Arc::new(std::sync::Mutex::new(CopyProgress::default()));
     let shared = progress.clone();
-    std::thread::spawn(move || {
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = stop.clone();
+    let thread = std::thread::spawn(move || {
         let lock = || shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let result = sync_node::gateway::fetch::copy_group(&host, &token, &group, std::path::Path::new(&into), &mut |done, total| {
-            let mut p = lock();
-            p.bytes_done = done;
-            p.bytes_total = total;
-        });
+        // whatever happens in there, the copy must not stay "running"
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sync_node::gateway::fetch::copy_group(&host, &token, &group, std::path::Path::new(&into), &mut |done, total| {
+                let mut p = lock();
+                p.bytes_done = done;
+                p.bytes_total = total;
+                !stopped.load(std::sync::atomic::Ordering::Relaxed)
+            })
+        }));
         let mut p = lock();
         match result {
-            Ok((folder, copied)) => {
+            Ok(Ok((folder, copied))) => {
                 p.state = SC_COPY_DONE;
                 p.files = copied.files as u32;
                 p.fetched = copied.fetched as u32;
                 p.folder = folder.to_string_lossy().into_owned();
             }
-            Err(problem) => {
+            Ok(Err(problem)) => {
                 p.state = SC_COPY_FAILED;
                 p.message = problem.to_string();
             }
+            Err(_) => {
+                p.state = SC_COPY_FAILED;
+                p.message = "the copy broke down".to_string();
+            }
         }
     });
-    Box::into_raw(Box::new(ScChartCopy { progress, folder: CString::default(), message: CString::default() }))
+    Box::into_raw(Box::new(ScChartCopy { progress, stop, thread: Some(thread), folder: CString::default(), message: CString::default() }))
 }
 
 /// # Safety
@@ -600,7 +612,11 @@ pub unsafe extern "C" fn sc_chart_copy_poll(copy: *mut ScChartCopy, state: *mut 
 #[no_mangle]
 pub unsafe extern "C" fn sc_chart_copy_close(copy: *mut ScChartCopy) {
     if !copy.is_null() {
-        drop(Box::from_raw(copy));
+        let mut copy = Box::from_raw(copy);
+        copy.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(thread) = copy.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 

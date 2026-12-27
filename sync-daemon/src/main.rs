@@ -191,7 +191,7 @@ fn keep_chart_copy(copy: config::ChartCopy) {
     let every = Duration::from_secs(60 * u64::from(if copy.every == 0 { 60 } else { copy.every }));
     let mut said = String::new();
     while !STOP.load(Ordering::Relaxed) {
-        let result = sync_node::gateway::fetch::copy_group(&copy.from, &copy.token, &copy.group, &copy.into, &mut |_, _| {});
+        let result = sync_node::gateway::fetch::copy_group(&copy.from, &copy.token, &copy.group, &copy.into, &mut |_, _| !STOP.load(Ordering::Relaxed));
         let (text, retry) = match result {
             Ok((folder, copied)) if copied.fetched > 0 => (format!("charts \"{}\" from {}: {} of {} files fetched ({} bytes) into {}", copy.group, copy.from, copied.fetched, copied.files, copied.bytes, folder.display()), every),
             Ok((_, copied)) => (format!("charts \"{}\" from {}: {} files, up to date", copy.group, copy.from, copied.files), every),

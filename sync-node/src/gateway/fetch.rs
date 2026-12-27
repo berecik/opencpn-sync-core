@@ -5,6 +5,10 @@
 //! where it stopped: files already there with the size and time the other
 //! host names are left alone. While a copy is not whole a marker file in
 //! its folder says so.
+//!
+//! The other host is not trusted: a path of its list is used only if it
+//! stays below the copy's folder, its answers are read up to a limit, and a
+//! folder that holds something else than a copy is left alone.
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -20,6 +24,9 @@ pub const MARKER: &str = ".chart-copy.json";
 /// The other host's files changing under the copy starts it over, this
 /// many times at most.
 const RESTARTS: usize = 3;
+/// The most bytes read of one answer: a piece of the stream, or the list of
+/// a very large group.
+const ANSWER_LIMIT: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum Problem {
@@ -31,6 +38,10 @@ pub enum Problem {
     Answer(&'static str),
     /// Writing the copy failed.
     Disk(io::Error),
+    /// The folder holds files that are not a copy of this group.
+    Occupied,
+    /// The caller asked to stop.
+    Stopped,
 }
 
 impl std::fmt::Display for Problem {
@@ -43,6 +54,8 @@ impl std::fmt::Display for Problem {
             Problem::Status(status) => write!(f, "the host answered {status}"),
             Problem::Answer(what) => write!(f, "{what}"),
             Problem::Disk(e) => write!(f, "cannot write the copy: {e}"),
+            Problem::Occupied => write!(f, "the folder holds other files, not a copy of this chart group"),
+            Problem::Stopped => write!(f, "stopped"),
         }
     }
 }
@@ -77,7 +90,10 @@ fn get(host: &str, token: &str, path: &str, query: &[(&str, &str)]) -> Result<Ve
     }
     write!(stream, "GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").map_err(Problem::Network)?;
     let mut answer = Vec::new();
-    stream.read_to_end(&mut answer).map_err(Problem::Network)?;
+    (&mut stream).take(ANSWER_LIMIT + 1).read_to_end(&mut answer).map_err(Problem::Network)?;
+    if answer.len() as u64 > ANSWER_LIMIT {
+        return Err(Problem::Answer("the host answered more than can be used"));
+    }
     let end = answer.windows(4).position(|w| w == b"\r\n\r\n").ok_or(Problem::Answer("the host answered nonsense"))?;
     let head = String::from_utf8_lossy(&answer[..end]).into_owned();
     let status: u16 = head.split(' ').nth(1).and_then(|s| s.parse().ok()).ok_or(Problem::Answer("the host answered nonsense"))?;
@@ -106,7 +122,18 @@ pub fn folder_name(group: &str) -> String {
 /// A path from the other host's list is used only if it stays below the
 /// folder.
 fn plain(path: &str) -> bool {
-    !path.is_empty() && !path.contains('\\') && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+    !path.is_empty()
+        && !path.contains('\\')
+        && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+        && Path::new(path).components().all(|part| matches!(part, std::path::Component::Normal(_)))
+}
+
+/// A folder may be made a copy of `group` when it is not there, is empty or
+/// is a copy of that group already: making a copy removes every other file
+/// in it.
+fn free_for(folder: &Path, group: &str) -> bool {
+    let marked = fs::read(folder.join(MARKER)).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok()).is_some_and(|marker| marker["group"] == group);
+    marked || fs::read_dir(folder).map_or(true, |mut entries| entries.next().is_none())
 }
 
 fn changed(path: &Path) -> Option<(u64, u64)> {
@@ -136,8 +163,10 @@ fn clean(dir: &Path, keep: &dyn Fn(&Path) -> bool) -> io::Result<bool> {
 /// Makes `into/<group>` a copy of the group `group` that the gateway at
 /// `host` ("address:port") shares; returns the folder and what it took.
 /// Files the other host no longer has are removed from the copy.
-/// `progress` hears the bytes fetched so far and the bytes to fetch.
-pub fn copy_group(host: &str, token: &str, group: &str, into: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<(PathBuf, Copied), Problem> {
+/// A folder that holds other files than a copy of this group is refused.
+/// `progress` hears the bytes fetched so far and the bytes to fetch, and
+/// answers whether to go on.
+pub fn copy_group(host: &str, token: &str, group: &str, into: &Path, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<(PathBuf, Copied), Problem> {
     let folder = into.join(folder_name(group));
     let mut restarts = 0;
     loop {
@@ -148,15 +177,22 @@ pub fn copy_group(host: &str, token: &str, group: &str, into: &Path, progress: &
     }
 }
 
-fn copy_once(host: &str, token: &str, group: &str, folder: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<Copied, Problem> {
+fn copy_once(host: &str, token: &str, group: &str, folder: &Path, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<Copied, Problem> {
+    if !free_for(folder, group) {
+        return Err(Problem::Occupied);
+    }
     let index: Value = serde_json::from_slice(&get(host, token, "/charts/index", &[("group", group)])?).map_err(|_| Problem::Answer("the host answered nonsense"))?;
     let version = index["version"].as_str().ok_or(Problem::Answer("the host's list has no version"))?;
     let mut files = Vec::new();
     for file in index["files"].as_array().ok_or(Problem::Answer("the host's list has no files"))? {
         match (file[0].as_str(), file[1].as_u64(), file[2].as_u64()) {
-            (Some(path), Some(size), Some(time)) if plain(path) => files.push((path, size, time)),
+            (Some(path), Some(size), Some(time)) if plain(path) && folder.join(path).starts_with(folder) => files.push((path, size, time)),
             _ => return Err(Problem::Answer("the host names a file outside the chart folder")),
         }
+    }
+    // sizes and times that cannot be true would overflow below
+    if files.iter().try_fold(0u64, |sum, &(_, size, _)| sum.checked_add(size)).is_none() || files.iter().any(|&(.., time)| UNIX_EPOCH.checked_add(Duration::from_secs(time)).is_none()) {
+        return Err(Problem::Answer("the host's list cannot be true"));
     }
     fs::create_dir_all(folder).map_err(Problem::Disk)?;
     let mark = |complete: bool| fs::write(folder.join(MARKER), json!({ "group": group, "version": version, "complete": complete }).to_string()).map_err(Problem::Disk);
@@ -174,7 +210,9 @@ fn copy_once(host: &str, token: &str, group: &str, folder: &Path, progress: &mut
     }
 
     let mut done = 0u64;
-    progress(done, total);
+    if !progress(done, total) {
+        return Err(Problem::Stopped);
+    }
     let (mut piece, mut piece_at) = (Vec::new(), 0u64);
     for &(path, size, time, start) in &wanted {
         let local = folder.join(path);
@@ -198,7 +236,9 @@ fn copy_once(host: &str, token: &str, group: &str, folder: &Path, progress: &mut
                 out.write_all(&piece[from..from + take]).map_err(Problem::Disk)?;
                 at += take as u64;
                 done += take as u64;
-                progress(done, total);
+                if !progress(done, total) {
+                    return Err(Problem::Stopped);
+                }
             }
             out.set_modified(UNIX_EPOCH + Duration::from_secs(time)).map_err(Problem::Disk)
         })();
@@ -213,4 +253,26 @@ fn copy_once(host: &str, token: &str, group: &str, folder: &Path, progress: &mut
     clean(folder, &|path| keep.contains(path)).map_err(Problem::Disk)?;
     mark(true)?;
     Ok(Copied { files: files.len(), fetched: wanted.len(), bytes: total })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_paths_below_the_folder() {
+        for good in ["a", "CM93/00300000/A/cell.A", "dir with space/chart.kap", "a..b/c"] {
+            assert!(plain(good), "{good}");
+        }
+        for bad in ["", "/etc/passwd", "../x", "a/../../x", "a//b", "a/./b", "a\\b", "a/"] {
+            assert!(!plain(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn lists_that_cannot_be_true_are_refused_not_fatal() {
+        // sizes that overflow the sum, a time past what the clock can hold
+        assert!([u64::MAX, 2].iter().try_fold(0u64, |sum, &size| sum.checked_add(size)).is_none());
+        assert!(UNIX_EPOCH.checked_add(Duration::from_secs(u64::MAX)).is_none());
+    }
 }

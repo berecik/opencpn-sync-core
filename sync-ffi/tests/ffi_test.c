@@ -193,6 +193,31 @@ int main(void) {
     printf("chart copy: state %d, %s\n", st.state, st.message);
     CHECK(st.state == SC_COPY_FAILED && strstr(st.message, "no such chart group") != NULL);
     sc_chart_copy_close(copy);
+    /* A folder with other files in it is not made a copy (a copy removes
+       what the other host does not have). */
+    snprintf(path, sizeof path, "%s/mine", dir);
+    mkdir(path, 0700);
+    snprintf(path, sizeof path, "%s/mine/boat", dir);
+    mkdir(path, 0700);
+    snprintf(path, sizeof path, "%s/mine/boat/keep.txt", dir);
+    f = fopen(path, "wb"); fputs("mine", f); fclose(f);
+    snprintf(into, sizeof into, "%s/mine", dir);
+    copy = sc_chart_copy_start(host, NULL, "boat", into);
+    for (int i = 0; i < 1000 && copy; i++) {
+      sc_poll(a);
+      sc_chart_copy_poll(copy, &st);
+      if (st.state != SC_COPY_RUNNING) break;
+      usleep(5000);
+    }
+    printf("chart copy: state %d, %s\n", st.state, st.message);
+    CHECK(st.state == SC_COPY_FAILED && strstr(st.message, "holds other files") != NULL);
+    CHECK(access(path, F_OK) == 0);
+    sc_chart_copy_close(copy);
+    /* Closing a copy that cannot get anywhere (nobody polls the node now)
+       stops it and comes back. */
+    snprintf(into, sizeof into, "%s/copy2", dir);
+    copy = sc_chart_copy_start(host, NULL, "boat", into);
+    sc_chart_copy_close(copy);
     sc_chart_copy_poll(NULL, &st); sc_chart_copy_close(NULL);
     snprintf(path, sizeof path, "rm -rf '%s'", dir);
     CHECK(system(path) == 0);
