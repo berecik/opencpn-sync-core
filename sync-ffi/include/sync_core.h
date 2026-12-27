@@ -186,6 +186,35 @@ void sc_gateway_chart(sc_node* node, double lat, double lon, double ppm, float r
  * this node. */
 const char* sc_gateway_status(sc_node* node);
 
+/* A copy of a chart group that another host shares (sc_gateway_share
+ * there), kept in a thread of its own: files already there with the size and
+ * time the other host names are left alone, files it no longer has are
+ * removed. A folder that holds other files than a copy of this group is
+ * refused. Needs no node. */
+typedef struct sc_chart_copy sc_chart_copy;
+enum { SC_COPY_RUNNING = 0, SC_COPY_DONE = 1, SC_COPY_FAILED = 2 };
+typedef struct sc_chart_copy_state {
+  int32_t state;        /* SC_COPY_* */
+  uint32_t files;       /* files of the group (when done) */
+  uint32_t fetched;     /* files that had to be fetched (when done) */
+  uint64_t bytes_done;  /* fetched so far */
+  uint64_t bytes_total; /* to fetch; 0 until the other host's list is read */
+  const char* folder;   /* the copy: into/<group>; "" until done */
+  const char* message;  /* why it failed, "" otherwise */
+} sc_chart_copy_state;
+/* Starts copying the group `group` of the gateway at `host` ("address:port")
+ * into `into`/<group>. token: the other host's viewing token, NULL or ""
+ * without one. NULL when host, group or into is missing. */
+sc_chart_copy* sc_chart_copy_start(const char* host, const char* token,
+                                   const char* group, const char* into);
+/* How far it is. The strings are valid until the next call on this copy. */
+void sc_chart_copy_poll(sc_chart_copy* copy, sc_chart_copy_state* state);
+/* Ends the copy. One still running is stopped and waited for: until the
+ * request under way is answered or given up (seconds at most; no time when
+ * it is done). What it left unfinished is taken up by the next copy into
+ * the same place. */
+void sc_chart_copy_close(sc_chart_copy* copy);
+
 /* Report every object the application currently has, between begin and end. */
 void sc_scan_begin(sc_node* node);
 void sc_scan_object(sc_node* node, uint8_t obj_kind, const char* guid,

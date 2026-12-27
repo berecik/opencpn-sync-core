@@ -601,7 +601,7 @@ fn shared_chart_files_need_the_read_token_like_everything_else() {
 /// Runs a copy on a thread of its own while the test serves the gateway.
 fn copy_while_serving(rig: &mut Rig, token: &str, group: &str, into: &std::path::Path) -> Result<sync_node::gateway::fetch::Copied, String> {
     let (host, token, group, into) = (format!("127.0.0.1:{}", rig.port), token.to_string(), group.to_string(), into.to_path_buf());
-    let copy = std::thread::spawn(move || sync_node::gateway::fetch::copy_group(&host, &token, &group, &into, &mut |_, _| {}).map(|(_, copied)| copied).map_err(|e| e.to_string()));
+    let copy = std::thread::spawn(move || sync_node::gateway::fetch::copy_group(&host, &token, &group, &into, &mut |_, _| true).map(|(_, copied)| copied).map_err(|e| e.to_string()));
     while !copy.is_finished() {
         rig.a.poll();
         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -644,6 +644,13 @@ fn a_host_keeps_a_copy_of_a_group_another_host_shares() {
     assert_eq!(std::fs::read(into.join("Baltic Sea/CM93/CM93OBJ.DIC")).unwrap(), b"AIRARE|1|PA|6|Airport area");
     assert!(!into.join("Baltic Sea/CM93/00300000").exists(), "what the host no longer has is gone, empty folders too");
     assert!(into.join("Baltic Sea/CM93-2/other.000").exists());
+
+    // a folder with somebody's files in it is not made a copy: that would remove them
+    let mine = dir.join("mine");
+    std::fs::create_dir_all(mine.join("Baltic Sea")).unwrap();
+    std::fs::write(mine.join("Baltic Sea/keep.txt"), b"mine").unwrap();
+    assert_eq!(copy_while_serving(&mut rig, "look", "Baltic Sea", &mine).unwrap_err(), "the folder holds other files, not a copy of this chart group");
+    assert_eq!(std::fs::read(mine.join("Baltic Sea/keep.txt")).unwrap(), b"mine");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

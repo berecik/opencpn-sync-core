@@ -1,7 +1,9 @@
 /* Two nodes in one process through the C interface, over real UDP multicast
  * on this host. Proves the header matches the library. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "sync_core.h"
 
@@ -143,6 +145,82 @@ int main(void) {
     sc_gateway_charts(a, "/nonexistent.mbtiles\n");
     CHECK(strstr(sc_gateway_status(a), "0 chart sets") != NULL);
     CHECK(sc_gateway_status(b)[0] == 0);
+
+    /* Chart files: the node shares a directory, a copy of it is made
+       through the gateway while the node is polled. */
+    char dir[] = "/tmp/sc-ffi-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    char shared[300], into[300], path[400], host[40];
+    snprintf(shared, sizeof shared, "%s/set", dir);
+    snprintf(into, sizeof into, "%s/copy", dir);
+    mkdir(shared, 0700);
+    snprintf(path, sizeof path, "%s/chart.kap", shared);
+    FILE* f = fopen(path, "wb");
+    for (int i = 0; i < 300000; i++) fputc(i * 7 + (i >> 8), f);
+    fclose(f);
+    sc_gateway_share(a, "boat", shared);
+    snprintf(host, sizeof host, "127.0.0.1:%d", port);
+    CHECK(sc_chart_copy_start(NULL, NULL, "boat", into) == NULL);
+    sc_chart_copy* copy = sc_chart_copy_start(host, NULL, "boat", into);
+    sc_chart_copy_state st;
+    memset(&st, 0, sizeof st);
+    for (int i = 0; i < 1000 && copy; i++) {
+      sc_poll(a);
+      sc_chart_copy_poll(copy, &st);
+      if (st.state != SC_COPY_RUNNING) break;
+      usleep(5000);
+    }
+    printf("chart copy: state %d, %u of %u files, %llu bytes, %s%s\n", st.state, st.fetched, st.files,
+           (unsigned long long)st.bytes_done, st.folder, st.message);
+    CHECK(st.state == SC_COPY_DONE && st.files == 1 && st.fetched == 1 && st.bytes_done == 300000);
+    snprintf(path, sizeof path, "%s/copy/boat", dir);
+    CHECK(strcmp(st.folder, path) == 0);
+    snprintf(path, sizeof path, "%s/copy/boat/set/chart.kap", dir);
+    f = fopen(path, "rb");
+    int same = f != NULL;
+    for (int i = 0; same && i < 300000; i++) same = fgetc(f) == (unsigned char)(i * 7 + (i >> 8));
+    if (f) { same = same && fgetc(f) == EOF; fclose(f); }
+    CHECK(same);
+    sc_chart_copy_close(copy);
+    /* A group the host does not share: the copy fails and says why. */
+    copy = sc_chart_copy_start(host, NULL, "other", into);
+    for (int i = 0; i < 1000 && copy; i++) {
+      sc_poll(a);
+      sc_chart_copy_poll(copy, &st);
+      if (st.state != SC_COPY_RUNNING) break;
+      usleep(5000);
+    }
+    printf("chart copy: state %d, %s\n", st.state, st.message);
+    CHECK(st.state == SC_COPY_FAILED && strstr(st.message, "no such chart group") != NULL);
+    sc_chart_copy_close(copy);
+    /* A folder with other files in it is not made a copy (a copy removes
+       what the other host does not have). */
+    snprintf(path, sizeof path, "%s/mine", dir);
+    mkdir(path, 0700);
+    snprintf(path, sizeof path, "%s/mine/boat", dir);
+    mkdir(path, 0700);
+    snprintf(path, sizeof path, "%s/mine/boat/keep.txt", dir);
+    f = fopen(path, "wb"); fputs("mine", f); fclose(f);
+    snprintf(into, sizeof into, "%s/mine", dir);
+    copy = sc_chart_copy_start(host, NULL, "boat", into);
+    for (int i = 0; i < 1000 && copy; i++) {
+      sc_poll(a);
+      sc_chart_copy_poll(copy, &st);
+      if (st.state != SC_COPY_RUNNING) break;
+      usleep(5000);
+    }
+    printf("chart copy: state %d, %s\n", st.state, st.message);
+    CHECK(st.state == SC_COPY_FAILED && strstr(st.message, "holds other files") != NULL);
+    CHECK(access(path, F_OK) == 0);
+    sc_chart_copy_close(copy);
+    /* Closing a copy that cannot get anywhere (nobody polls the node now)
+       stops it and comes back. */
+    snprintf(into, sizeof into, "%s/copy2", dir);
+    copy = sc_chart_copy_start(host, NULL, "boat", into);
+    sc_chart_copy_close(copy);
+    sc_chart_copy_poll(NULL, &st); sc_chart_copy_close(NULL);
+    snprintf(path, sizeof path, "rm -rf '%s'", dir);
+    CHECK(system(path) == 0);
   }
 
   sc_close(a); sc_close(b);
