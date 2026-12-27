@@ -56,7 +56,9 @@ Hidden files and links below a shared directory are not given out. The
 viewing token, if set, is needed like everywhere else.
 
 The reading side is `sync_node::gateway::fetch::copy_group`; the daemon
-uses it for its `[[charts]]` entries.
+uses it for its `[[charts]]` entries, and an application reaches it through
+the C interface (`sc_chart_copy_start`, `sc_chart_copy_poll`,
+`sc_chart_copy_close`), which runs a copy in a thread of its own.
 
 ## WebSocket
 

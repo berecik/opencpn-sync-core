@@ -512,6 +512,98 @@ pub unsafe extern "C" fn sc_gateway_status(node: *mut ScNode) -> *const c_char {
     keep(&mut n.text, value)
 }
 
+pub const SC_COPY_RUNNING: i32 = 0;
+pub const SC_COPY_DONE: i32 = 1;
+pub const SC_COPY_FAILED: i32 = 2;
+
+#[derive(Default)]
+struct CopyProgress {
+    state: i32,
+    files: u32,
+    fetched: u32,
+    bytes_done: u64,
+    bytes_total: u64,
+    folder: String,
+    message: String,
+}
+
+/// A chart copy under way in its own thread.
+pub struct ScChartCopy {
+    progress: std::sync::Arc<std::sync::Mutex<CopyProgress>>,
+    // Storage behind the pointers handed out.
+    folder: CString,
+    message: CString,
+}
+
+#[repr(C)]
+pub struct ScChartCopyState {
+    pub state: i32,
+    pub files: u32,
+    pub fetched: u32,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub folder: *const c_char,
+    pub message: *const c_char,
+}
+
+/// # Safety
+/// Every argument is NULL or a NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn sc_chart_copy_start(host: *const c_char, token: *const c_char, group: *const c_char, into: *const c_char) -> *mut ScChartCopy {
+    let (Some(host), Some(group), Some(into)) = (text(host), text(group), text(into)) else { return std::ptr::null_mut() };
+    let token = text(token).unwrap_or_default();
+    let progress = std::sync::Arc::new(std::sync::Mutex::new(CopyProgress::default()));
+    let shared = progress.clone();
+    std::thread::spawn(move || {
+        let lock = || shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let result = sync_node::gateway::fetch::copy_group(&host, &token, &group, std::path::Path::new(&into), &mut |done, total| {
+            let mut p = lock();
+            p.bytes_done = done;
+            p.bytes_total = total;
+        });
+        let mut p = lock();
+        match result {
+            Ok((folder, copied)) => {
+                p.state = SC_COPY_DONE;
+                p.files = copied.files as u32;
+                p.fetched = copied.fetched as u32;
+                p.folder = folder.to_string_lossy().into_owned();
+            }
+            Err(problem) => {
+                p.state = SC_COPY_FAILED;
+                p.message = problem.to_string();
+            }
+        }
+    });
+    Box::into_raw(Box::new(ScChartCopy { progress, folder: CString::default(), message: CString::default() }))
+}
+
+/// # Safety
+/// `copy` is NULL or came from `sc_chart_copy_start`; `state` is NULL or
+/// points to a state to fill.
+#[no_mangle]
+pub unsafe extern "C" fn sc_chart_copy_poll(copy: *mut ScChartCopy, state: *mut ScChartCopyState) {
+    let Some(out) = state.as_mut() else { return };
+    let Some(c) = copy.as_mut() else {
+        *out = ScChartCopyState { state: SC_COPY_FAILED, files: 0, fetched: 0, bytes_done: 0, bytes_total: 0, folder: c"".as_ptr(), message: c"".as_ptr() };
+        return;
+    };
+    let (state, files, fetched, bytes_done, bytes_total, folder, message) = {
+        let p = c.progress.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        (p.state, p.files, p.fetched, p.bytes_done, p.bytes_total, p.folder.clone(), p.message.clone())
+    };
+    *out = ScChartCopyState { state, files, fetched, bytes_done, bytes_total, folder: keep(&mut c.folder, folder), message: keep(&mut c.message, message) };
+}
+
+/// # Safety
+/// `copy` is NULL or came from `sc_chart_copy_start` and is not used again.
+#[no_mangle]
+pub unsafe extern "C" fn sc_chart_copy_close(copy: *mut ScChartCopy) {
+    if !copy.is_null() {
+        drop(Box::from_raw(copy));
+    }
+}
+
 /// # Safety
 /// `node` is NULL or came from `sc_open`.
 #[no_mangle]
