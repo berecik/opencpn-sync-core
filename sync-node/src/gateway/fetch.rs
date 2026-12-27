@@ -24,9 +24,14 @@ pub const MARKER: &str = ".chart-copy.json";
 /// The other host's files changing under the copy starts it over, this
 /// many times at most.
 const RESTARTS: usize = 3;
-/// The most bytes read of one answer: a piece of the stream, or the list of
-/// a very large group.
-const ANSWER_LIMIT: u64 = 64 * 1024 * 1024;
+/// How long one whole answer may take, however slowly it trickles in.
+const ANSWER_TIME: Duration = Duration::from_secs(120);
+/// How often a waiting request looks whether it should stop.
+const LOOK: Duration = Duration::from_millis(500);
+/// The most bytes read of the list of a group (a CM93 set of 30 000 files
+/// takes about 2 MiB) and of a piece of its stream.
+const INDEX_LIMIT: u64 = 16 * 1024 * 1024;
+const PIECE_LIMIT: u64 = 2 * super::shares::CHUNK;
 
 #[derive(Debug)]
 pub enum Problem {
@@ -74,10 +79,13 @@ fn escape(text: &str) -> String {
     text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-fn get(host: &str, token: &str, path: &str, query: &[(&str, &str)]) -> Result<Vec<u8>, Problem> {
+/// One request. Gives up when `go_on` says so, when the answer is longer
+/// than `limit` or takes longer than [`ANSWER_TIME`].
+fn get(host: &str, token: &str, path: &str, query: &[(&str, &str)], limit: u64, go_on: &mut dyn FnMut() -> bool) -> Result<Vec<u8>, Problem> {
+    let started = std::time::Instant::now();
     let address = host.to_socket_addrs().map_err(Problem::Network)?.next().ok_or(Problem::Answer("no such host"))?;
     let mut stream = TcpStream::connect_timeout(&address, PATIENCE).map_err(Problem::Network)?;
-    stream.set_read_timeout(Some(PATIENCE)).map_err(Problem::Network)?;
+    stream.set_read_timeout(Some(LOOK)).map_err(Problem::Network)?;
     stream.set_write_timeout(Some(PATIENCE)).map_err(Problem::Network)?;
     let mut target = path.to_string();
     let mut query = query.to_vec();
@@ -90,9 +98,31 @@ fn get(host: &str, token: &str, path: &str, query: &[(&str, &str)]) -> Result<Ve
     }
     write!(stream, "GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").map_err(Problem::Network)?;
     let mut answer = Vec::new();
-    (&mut stream).take(ANSWER_LIMIT + 1).read_to_end(&mut answer).map_err(Problem::Network)?;
-    if answer.len() as u64 > ANSWER_LIMIT {
-        return Err(Problem::Answer("the host answered more than can be used"));
+    let (mut buffer, mut quiet) = (vec![0u8; 64 * 1024], std::time::Instant::now());
+    loop {
+        if !go_on() {
+            return Err(Problem::Stopped);
+        }
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => {
+                answer.extend_from_slice(&buffer[..count]);
+                quiet = std::time::Instant::now();
+            }
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {
+                if quiet.elapsed() > PATIENCE {
+                    return Err(Problem::Network(e));
+                }
+            }
+            Err(e) => return Err(Problem::Network(e)),
+        }
+        // the head of an answer is small beside the limits
+        if answer.len() as u64 > limit + 64 * 1024 {
+            return Err(Problem::Answer("the host answered more than can be used"));
+        }
+        if started.elapsed() > ANSWER_TIME {
+            return Err(Problem::Network(io::ErrorKind::TimedOut.into()));
+        }
     }
     let end = answer.windows(4).position(|w| w == b"\r\n\r\n").ok_or(Problem::Answer("the host answered nonsense"))?;
     let head = String::from_utf8_lossy(&answer[..end]).into_owned();
@@ -131,9 +161,18 @@ fn plain(path: &str) -> bool {
 /// A folder may be made a copy of `group` when it is not there, is empty or
 /// is a copy of that group already: making a copy removes every other file
 /// in it.
-fn free_for(folder: &Path, group: &str) -> bool {
-    let marked = fs::read(folder.join(MARKER)).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok()).is_some_and(|marker| marker["group"] == group);
-    marked || fs::read_dir(folder).map_or(true, |mut entries| entries.next().is_none())
+/// What cannot be looked at is not free.
+fn free_for(folder: &Path, group: &str) -> Result<bool, Problem> {
+    match fs::read(folder.join(MARKER)) {
+        Ok(text) => return Ok(serde_json::from_slice::<Value>(&text).is_ok_and(|marker| marker["group"] == group)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(Problem::Disk(e)),
+    }
+    match fs::read_dir(folder) {
+        Ok(mut entries) => Ok(entries.next().is_none()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(Problem::Disk(e)),
+    }
 }
 
 fn changed(path: &Path) -> Option<(u64, u64)> {
@@ -178,10 +217,10 @@ pub fn copy_group(host: &str, token: &str, group: &str, into: &Path, progress: &
 }
 
 fn copy_once(host: &str, token: &str, group: &str, folder: &Path, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<Copied, Problem> {
-    if !free_for(folder, group) {
+    if !free_for(folder, group)? {
         return Err(Problem::Occupied);
     }
-    let index: Value = serde_json::from_slice(&get(host, token, "/charts/index", &[("group", group)])?).map_err(|_| Problem::Answer("the host answered nonsense"))?;
+    let index: Value = serde_json::from_slice(&get(host, token, "/charts/index", &[("group", group)], INDEX_LIMIT, &mut || progress(0, 0))?).map_err(|_| Problem::Answer("the host answered nonsense"))?;
     let version = index["version"].as_str().ok_or(Problem::Answer("the host's list has no version"))?;
     let mut files = Vec::new();
     for file in index["files"].as_array().ok_or(Problem::Answer("the host's list has no files"))? {
@@ -225,7 +264,7 @@ fn copy_once(host: &str, token: &str, group: &str, folder: &Path, progress: &mut
             let (mut at, end) = (start, start + size);
             while at < end {
                 if at < piece_at || at >= piece_at + piece.len() as u64 {
-                    piece = get(host, token, "/charts/data", &[("group", group), ("v", version), ("at", &at.to_string())])?;
+                    piece = get(host, token, "/charts/data", &[("group", group), ("v", version), ("at", &at.to_string())], PIECE_LIMIT, &mut || progress(done, total))?;
                     piece_at = at;
                     if piece.is_empty() {
                         return Err(Problem::Answer("the host stopped short of a file"));
@@ -267,6 +306,57 @@ mod tests {
         for bad in ["", "/etc/passwd", "../x", "a/../../x", "a//b", "a/./b", "a\\b", "a/"] {
             assert!(!plain(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_host_that_never_answers_does_not_hold_a_copy_that_is_told_to_stop() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let into = std::env::temp_dir().join(format!("sync-fetch-stop-{}", std::process::id()));
+        let started = std::time::Instant::now();
+        // the connection is accepted by the system and then nothing comes
+        let mut asked = 0;
+        let result = copy_group(&host, "", "any", &into, &mut |_, _| {
+            asked += 1;
+            asked < 3
+        });
+        assert!(matches!(result, Err(Problem::Stopped)), "{result:?}");
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(!into.exists(), "nothing was written");
+        drop(listener);
+    }
+
+    #[test]
+    fn an_answer_longer_than_its_limit_is_given_up() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let block = vec![b'x'; 64 * 1024];
+            // goes on until the reader hangs up
+            while stream.write_all(&block).is_ok() {}
+        });
+        let result = get(&host, "", "/charts/index", &[], 100_000, &mut || true);
+        assert!(matches!(result, Err(Problem::Answer("the host answered more than can be used"))), "{:?}", result.map(|body| body.len()));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_folder_that_holds_something_else_is_not_free() {
+        let dir = std::env::temp_dir().join(format!("sync-fetch-free-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(free_for(&dir, "g").unwrap(), "not there");
+        fs::create_dir_all(&dir).unwrap();
+        assert!(free_for(&dir, "g").unwrap(), "empty");
+        fs::write(dir.join("chart.kap"), b"x").unwrap();
+        assert!(!free_for(&dir, "g").unwrap(), "somebody's file");
+        fs::write(dir.join(MARKER), br#"{"group":"other"}"#).unwrap();
+        assert!(!free_for(&dir, "g").unwrap(), "a copy of another group");
+        fs::write(dir.join(MARKER), b"not json").unwrap();
+        assert!(!free_for(&dir, "g").unwrap(), "a marker that cannot be read");
+        fs::write(dir.join(MARKER), br#"{"group":"g"}"#).unwrap();
+        assert!(free_for(&dir, "g").unwrap(), "a copy of this group");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
